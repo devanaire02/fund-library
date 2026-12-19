@@ -1,0 +1,162 @@
+{
+ "_about": "Hand entries for what SEC data misses. Each needs src and checked. Fees are decimal fractions.",
+ "funds": {
+  "SPY": {
+   "kind": "etf",
+   "series_key": "C:884394",
+   "cik": "884394",
+   "name": "SPDR S&P 500 ETF Trust",
+   "fees": {
+    "gross": 0.000945,
+    "net": 0.000945
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/884394/000119312526022316/d77353d485bpos.htm",
+   "checked": "2026-12-19"
+  },
+  "DIA": {
+   "kind": "etf",
+   "series_key": "C:1041130",
+   "cik": "1041130",
+   "name": "SPDR Dow Jones Industrial Average ETF Trust",
+   "fees": {
+    "gross": 0.0016,
+    "net": 0.0016
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1041130/000119312526067237/d35140d485bpos.htm",
+   "checked": "2026-12-19"
+  },
+  "MDY": {
+   "kind": "etf",
+   "series_key": "C:936958",
+   "cik": "936958",
+   "name": "SPDR S&P MidCap 400 ETF Trust",
+   "fees": {
+    "gross": 0.0023,
+    "net": 0.0023
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/936958/000119312526026958/d77156d485bpos.htm",
+   "checked": "2026-12-19"
+  },
+  "GLD": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:GLD",
+   "cik": "1222333",
+   "name": "SPDR Gold Trust",
+   "fees": {
+    "gross": 0.004,
+    "net": 0.004
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1222333/000143774926038190/gld20260930_10k.htm",
+   "checked": "2026-12-19"
+  },
+  "IAU": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:IAU",
+   "cik": "1278680",
+   "name": "iShares Gold Trust",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1278680/000143774926006055/iau20251231_10k.htm",
+   "checked": "2026-12-19"
+  },
+  "SLV": {
+   "kind": "trust",
+   "asset": "silver",
+   "series_key": "X:SLV",
+   "cik": "1330568",
+   "name": "iShares Silver Trust",
+   "fees": {
+    "gross": 0.005,
+    "net": 0.005
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1330568/000143774926006059/slv20251231_10k.htm",
+   "checked": "2026-12-19"
+  },
+  "IBIT": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:IBIT",
+   "cik": "1980994",
+   "name": "iShares Bitcoin Trust ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1980994/000143774926006058/bit20251231_10k.htm",
+   "checked": "2026-12-19"
+  },
+  "FBTC": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:FBTC",
+   "cik": "1852317",
+   "name": "Fidelity Wise Origin Bitcoin Fund",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1852317/000119312526191289/d76290d424b3.htm",
+   "checked": "2026-12-19"
+  },
+  "ETHA": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:ETHA",
+   "cik": "2000638",
+   "name": "iShares Ethereum Trust ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2000638/000143774926006054/etha20251231_10k.htm",
+   "checked": "2026-12-19"
+  },
+  "OPOCX": {
+   "kind": "mf",
+   "series_key": "S000064618",
+   "class_id": "C000209176",
+   "cik": "1112996",
+   "name": "Invesco Discovery Fund Class A",
+   "fees": {
+    "gross": 0.01,
+    "net": 0.01,
+    "b12": 0.0024,
+    "aff": 0.0001,
+    "front_load": 0.055,
+    "turnover": 1.09,
+    "ex10": 646
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1112996/000110465926138586/tm2629167d1_485bpos.htm",
+   "checked": "2026-12-19",
+   "note": "Not in the SEC ticker files. Class A is the column with a 0.24% 12b-1 fee; class id read from the filing's tagged data."
+  },
+  "CCLFX": {
+   "kind": "mf",
+   "series_key": "C:1735964",
+   "cik": "1735964",
+   "name": "Cliffwater Corporate Lending Fund Class I",
+   "fees": {
+    "gross": 0.0327,
+    "net": 0.0327,
+    "aff": 0.0025,
+    "int_borrow": 0.0175
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1735964/000121390025074891/ea0248544-02_424b3.htm",
+   "checked": "2026-12-19",
+   "note": "Interval fund, files N-PORT with no series id. Figures are the prospectus fee table (management 1.00%, borrowing 1.75%, acquired funds 0.25%, other 0.27%); the year to 2026-03-31 reported 3.31% in the N-CSR."
+  },
+  "VTI": {
+   "kind": "etf",
+   "series_key": "S000002848",
+   "class_id": "C000007808",
+   "cik": "36405",
+   "src": "https://www.sec.gov/files/company_tickers_mf.json",
+   "checked": "2026-12-19",
+   "note": "Vanguard's ETF share classes appear only in the SEC mutual-fund ticker file, not the exchange file, so they would read as mutual funds. Series and class ids are from that file."
+  }
+ }
+}
