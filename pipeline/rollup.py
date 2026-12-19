@@ -1,0 +1,299 @@
+"""Fund rollup: a fund's stored holdings become one `h/{file}.json` document.
+
+Funds held inside a fund are looked through (3 levels, no cycles), rows for the same
+issuer and asset type are merged, long/short/net, sector, region, size-and-style and bond
+mix are worked out from every row, and only then do tiny positions fold into `other`.
+Weights are decimal fractions. Unknown is never zero: it goes to `not_classified`, and a
+fund that cannot be looked through stays one `fund` row.
+
+No CUSIP or ISIN ever reaches a document: an issuer key built from one is replaced by the
+position's own `U:{series_key}:{n}`.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Iterator
+
+from pipeline import classify, identify
+
+log = logging.getLogger(__name__)
+
+MAX_DEPTH = 3
+FOLD_BELOW = 0.0001
+PARTIAL_DERIVATIVES = 0.05
+PARTIAL_CASH = 0.25
+ALLOC_KEYS = ("cash", "us_stock", "intl_stock", "bond", "other", "not_classified")
+REGIONS = ("north_america", "latin_america", "united_kingdom", "europe_developed", "europe_emerging",
+           "africa_middle_east", "japan", "australasia", "asia_developed", "asia_emerging")
+SIZE_STYLES = tuple(a + b for a in "LMS" for b in "VBG")
+BOND_TYPES = ("treasury", "agency", "muni", "corporate", "foreign_gov", "securitized")
+NC = "not_classified"
+
+
+def asset_type(asset_cat: str | None, issuer_cat: str | None, deriv_cat: str | None) -> str:
+    ac, ic = (asset_cat or "").strip().upper(), (issuer_cat or "").strip().upper()
+    if deriv_cat or (ac.startswith("D") and ac != "DBT"):
+        return "derivative"
+    if ac == "EC" and ic == "RF":
+        return "fund"
+    if ac in ("STIV", "RA"):
+        return "cash"
+    if ac == "EC":
+        return "stock"
+    if ac == "EP":
+        return "other"
+    if ac in ("DBT", "LON", "SN") or ac.startswith("ABS"):
+        return "bond"
+    return "other"
+
+
+def bond_type(issuer_cat: str | None, asset_cat: str | None) -> str:
+    ic, ac = (issuer_cat or "").strip().upper(), (asset_cat or "").strip().upper()
+    if ac.startswith("ABS"):
+        return "securitized"
+    return {"UST": "treasury", "USGA": "agency", "USGSE": "agency", "MUN": "muni", "NUSS": "foreign_gov"}.get(ic, "corporate")
+
+
+def _r(x: float) -> float:
+    return round(x, 6) + 0.0  # + 0.0 turns -0.0 into 0.0
+
+
+class _Ctx:
+    """Lookups shared by every fund built in one run."""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self._funds = None
+        self._by_lei = None
+        self._figi_lei = None
+        self._sec: dict[str, dict | None] = {}
+        self._ticker_series: dict[str, str | None] = {}
+
+    @property
+    def funds(self) -> dict[str, dict]:
+        if self._funds is None:
+            cur = self.conn.execute("SELECT series_key, name, lei, net_assets, report_date, filed, form, accession, url, dur, ig "
+                                    "FROM funds ORDER BY series_key")
+            cols = [c[0] for c in cur.description]
+            self._funds = {r[0]: dict(zip(cols, r)) for r in cur.fetchall()}
+        return self._funds
+
+    @property
+    def by_lei(self) -> dict[str, str]:
+        if self._by_lei is None:
+            self._by_lei = {}
+            for key, f in self.funds.items():
+                lei = (f["lei"] or "").strip().upper()
+                if lei:
+                    self._by_lei.setdefault(lei, key)
+        return self._by_lei
+
+    @property
+    def figi_lei(self) -> dict[str, str]:
+        """FIGI -> LEI, from every position anywhere that has both, so a fund that omits an LEI still keys like the others."""
+        if self._figi_lei is None:
+            self._figi_lei = {}
+            rows = self.conn.execute(
+                "SELECT m.figi, p.lei FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) "
+                "WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL ORDER BY m.figi, p.lei").fetchall()
+            for figi, lei in rows:
+                lei = lei.strip().upper()
+                if identify.LEI_RE.match(lei):
+                    self._figi_lei.setdefault(figi, lei)
+        return self._figi_lei
+
+    def security(self, key: str) -> dict | None:
+        if key not in self._sec:
+            row = self.conn.execute("SELECT name, ticker, sector, country, size, style FROM securities WHERE key = ?", (key,)).fetchone()
+            self._sec[key] = dict(zip(("name", "ticker", "sector", "country", "size", "style"), row)) if row else None
+        return self._sec[key]
+
+    def ticker_series(self, ticker: str | None) -> str | None:
+        if not ticker:
+            return None
+        if ticker not in self._ticker_series:
+            row = self.conn.execute("SELECT series_key FROM tickers WHERE ticker = ?", (ticker,)).fetchone()
+            self._ticker_series[ticker] = row[0] if row else None
+        return self._ticker_series[ticker]
+
+    def positions(self, series_key: str) -> list[dict]:
+        cur = self.conn.execute(
+            "SELECT p.series_key, p.n, p.name, p.title, p.lei, p.cusip, p.isin, p.ticker, p.pct, p.asset_cat, p.issuer_cat, p.country, p.deriv_cat, "
+            "m.figi AS m_figi, m.ticker AS m_ticker, m.name AS m_name "
+            "FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) WHERE p.series_key = ? ORDER BY p.n", (series_key,))
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+    def has_positions(self, series_key: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM positions WHERE series_key = ? LIMIT 1", (series_key,)).fetchone() is not None
+
+    def child_of(self, pos: dict, current: str) -> str | None:
+        """The series a `fund` position stands for: by LEI, else CUSIP/ISIN -> ticker -> series, else the position's own ticker."""
+        lei = (pos["lei"] or "").strip().upper()
+        cands = [self.by_lei.get(lei)] if lei else []
+        cands += [self.ticker_series(pos["m_ticker"]), self.ticker_series(pos["ticker"])]
+        for c in cands:
+            if c and c != current and c in self.funds and self.has_positions(c):
+                return c
+        return None
+
+
+def _key(ctx: _Ctx, pos: dict) -> str:
+    lei = (pos["lei"] or "").strip().upper()
+    if not identify.LEI_RE.match(lei):
+        mapped = ctx.figi_lei.get(pos["m_figi"]) if pos["m_figi"] else None
+        if mapped:
+            pos = {**pos, "lei": mapped}
+    idrow = {"figi": pos["m_figi"], "ticker": pos["m_ticker"], "name": pos["m_name"]}
+    key = identify.issuer_key(pos, idrow)
+    if key.startswith("U:") and key == f"U:{pos['isin'] or pos['cusip']}":
+        key = f"U:{pos['series_key']}:{pos['n']}"
+    return key
+
+
+def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
+    a = asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"])
+    k = _key(ctx, pos)
+    sec = ctx.security(k) or {}
+    c = sec.get("country") or pos["country"] or None
+    row = {"k": k, "a": a, "w": weight, "via": via, "c": c,
+           "n": sec.get("name") or pos["name"] or pos["title"] or None,
+           "t": sec.get("ticker") or pos["m_ticker"] or pos["ticker"] or None,
+           "sec": sec.get("sector") or None, "sz": sec.get("size") or None,
+           "ss": (sec["size"] + sec["style"]) if sec.get("size") and sec.get("style") else None,
+           "bt": None}
+    if a == "bond":
+        row["bt"] = bond_type(pos["issuer_cat"], pos["asset_cat"]) if (pos["issuer_cat"] or (pos["asset_cat"] or "").upper().startswith("ABS")) else NC
+    return row
+
+
+def _expand(ctx: _Ctx, series: str, weight: float, depth: int, visited: frozenset, via: str | None, rows: list, fof: dict) -> None:
+    for pos in ctx.positions(series):
+        w = float(pos["pct"]) if pos["pct"] is not None else None
+        if w is None:
+            continue
+        w *= weight
+        if asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"]) == "fund" and depth < MAX_DEPTH:
+            child = ctx.child_of(pos, series)
+            if child and child not in visited:
+                if depth == 0:
+                    fof[child] = fof.get(child, 0.0) + w
+                _expand(ctx, child, w, depth + 1, visited | {child}, via or child, rows, fof)
+                continue
+        rows.append(_row(ctx, pos, w, via))
+
+
+def _zero(keys) -> dict:
+    d = {k: 0.0 for k in keys}
+    d[NC] = 0.0
+    return d
+
+
+def _share(d: dict, base: float) -> dict:
+    return {k: _r(v / base) if base else 0.0 for k, v in d.items()}
+
+
+def _exposures(rows: list, rem: float) -> dict:
+    long_, short = _zero(ALLOC_KEYS[:-1]), _zero(ALLOC_KEYS[:-1])
+    sector, region, ss, mix = _zero(classify.SECTORS), _zero(REGIONS), _zero(SIZE_STYLES), _zero(BOND_TYPES)
+    stock_base = bond_base = 0.0
+    for r in rows:
+        a, w = r["a"], r["w"]
+        if a == "stock":
+            bucket = "us_stock" if r["c"] == "US" else "intl_stock" if r["c"] else NC
+        elif a == "fund":
+            bucket = NC
+        elif a in ("bond", "cash"):
+            bucket = a
+        else:
+            bucket = "other"
+        side = long_ if w > 0 else short
+        side[bucket] += abs(w)
+        if w > 0 and a == "stock":
+            stock_base += w
+            sector[r["sec"] if r["sec"] in sector else NC] += w
+            reg = classify.region_for(r["c"])
+            region[reg if reg in region else NC] += w
+            ss[r["ss"] if r["ss"] in ss else NC] += w
+        elif w > 0 and a == "bond":
+            bond_base += w
+            mix[r["bt"] if r["bt"] in mix else NC] += w
+    (long_ if rem > 0 else short)["cash"] += abs(rem)
+    net = {k: long_[k] - short[k] for k in long_}
+    return {"alloc": {"long": {k: _r(v) for k, v in long_.items()}, "short": {k: _r(v) for k, v in short.items()},
+                      "net": {k: _r(v) for k, v in net.items()}},
+            "sector": _share(sector, stock_base), "region": _share(region, stock_base), "ss": _share(ss, stock_base),
+            "bondmix": _share(mix, bond_base)}
+
+
+def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
+    fund = ctx.funds[series]
+    out = {}
+    for field in ("dur", "ig"):
+        vals = [(w, ctx.funds[c][field]) for c, w in fof.items() if ctx.funds[c][field] is not None]
+        total = sum(w for w, _ in vals)
+        if vals and total:
+            out[field] = _r(sum(w * v for w, v in vals) / total) if field == "ig" else round(sum(w * v for w, v in vals) / total, 4)
+        else:
+            out[field] = fund[field]
+    return out
+
+
+def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
+    """The `h/` document for one fund series."""
+    ctx = _ctx or _Ctx(conn)
+    fund = ctx.funds.get(series_key)
+    if fund is None:
+        raise KeyError(series_key)
+    rows: list[dict] = []
+    fof: dict[str, float] = {}
+    _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof)
+
+    rem = 1.0 - sum(r["w"] for r in rows)
+    x = _exposures(rows, rem)
+    x["bond"] = _bond_stats(ctx, series_key, fof)
+
+    merged: dict[tuple, dict] = {}
+    for r in rows:
+        m = merged.get((r["k"], r["a"]))
+        if m is None:
+            merged[(r["k"], r["a"])] = dict(r)
+        else:
+            m["w"] += r["w"]
+            if m["via"] != r["via"]:
+                m["via"] = None
+            for f in ("n", "t", "c", "sec", "sz", "ss"):
+                m[f] = m[f] or r[f]
+    pos, other = [], 0.0
+    for m in merged.values():
+        if abs(m["w"]) < FOLD_BELOW:
+            other += m["w"]
+            continue
+        row = {"k": m["k"], "n": m["n"], "t": m["t"], "a": m["a"], "p": _r(m["w"]), "c": m["c"],
+               "sec": m["sec"], "sz": m["sz"], "ss": m["ss"], "via": m["via"]}
+        pos.append({k: v for k, v in row.items() if v is not None})
+    pos.sort(key=lambda p: (-p["p"], p["k"]))
+
+    total_long = sum(x["alloc"]["long"].values())
+    deriv = [abs(r["w"]) for r in rows if r["a"] == "derivative"]
+    partial = sum(deriv) >= PARTIAL_DERIVATIVES or (rem >= PARTIAL_CASH and bool(deriv))
+    return {
+        "s": series_key, "n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
+        "url": fund["url"], "na": fund["net_assets"],
+        "cov": _r(1 - x["alloc"]["long"][NC] / total_long) if total_long else None,
+        "partial": partial, "stale": False,
+        "fof": [{"s": c, "w": _r(w), "asof": ctx.funds[c]["report_date"]} for c, w in sorted(fof.items())],
+        "x": x, "pos": pos, "other": _r(other), "alt": None,
+    }
+
+
+def all_funds(conn) -> Iterator[tuple[str, dict]]:
+    """Every fund's document, by series key. One bad fund is logged and skipped."""
+    ctx = _Ctx(conn)
+    for key in list(ctx.funds):
+        try:
+            doc = build_fund(conn, key, ctx)
+        except Exception:
+            log.exception("rollup failed for %s; skipped", key)
+            continue
+        yield key, doc

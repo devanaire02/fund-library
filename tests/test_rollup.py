@@ -1,0 +1,234 @@
+import json
+from unittest import mock
+
+import pytest
+
+from pipeline import identify, rollup, store
+from pipeline.rollup import all_funds, asset_type, bond_type, build_fund
+
+AAPL_LEI = "HWUPKR0MPOU8FGXBT394"
+GOOGL_LEI = "5493006MHB84DD0ZWV18"
+TOYOTA_LEI = "5493000OSAFPR0YS3W98"
+CHILD_LEI = "CHILDLEI00000000000001"
+ANY = mock.ANY
+
+
+@pytest.fixture
+def db():
+    return store.connect(":memory:")
+
+
+def add_fund(db, key, name=None, lei=None, report_date="2026-09-30", dur=None, ig=None, net_assets=1e9):
+    db.execute("INSERT OR REPLACE INTO funds(series_key, name, lei, net_assets, report_date, filed, form, accession, url, dur, ig) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+               (key, name or key, lei, net_assets, report_date, "2026-11-24", "NPORT-P", "acc-" + key, "https://example/" + key, dur, ig))
+
+
+def add_idmap(db, ident, figi=None, ticker=None, name=None):
+    db.execute("INSERT OR REPLACE INTO idmap(id, figi, ticker, name) VALUES (?,?,?,?)", (ident, figi, ticker, name))
+
+
+def add_ticker(db, ticker, series_key):
+    db.execute("INSERT OR REPLACE INTO tickers(ticker, series_key, kind) VALUES (?,?,?)", (ticker, series_key, "mf"))
+
+
+def add_position(db, series, name=None, lei=None, cusip=None, isin=None, ticker=None, pct=0.0, asset_cat="EC",
+                 issuer_cat="CORP", country=None, deriv_cat=None, sector=None, size=None, style=None):
+    if not db.execute("SELECT 1 FROM funds WHERE series_key=?", (series,)).fetchone():
+        add_fund(db, series)
+    n = db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM positions WHERE series_key=?", (series,)).fetchone()[0]
+    db.execute("INSERT INTO positions(series_key, n, name, title, lei, cusip, isin, ticker, pct, asset_cat, issuer_cat, country, deriv_cat) "
+               "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (series, n, name, None, lei, cusip, isin, ticker, pct, asset_cat, issuer_cat, country, deriv_cat))
+    if sector or country or size or style:
+        idrow = db.execute("SELECT figi, ticker, name FROM idmap WHERE id = COALESCE(?, ?)", (isin, cusip)).fetchone()
+        idrow = dict(zip(("figi", "ticker", "name"), idrow)) if idrow else None
+        key = identify.issuer_key({"lei": lei, "name": name, "isin": isin, "cusip": cusip, "series_key": series, "n": n}, idrow)
+        db.execute("INSERT OR REPLACE INTO securities(key, name, ticker, sector, country, size, style) VALUES (?,?,?,?,?,?,?)",
+                   (key, name, ticker, sector, country, size, style))
+    return n
+
+
+def link(db, parent, child):
+    add_fund(db, parent, lei=(parent + "X" * 18)[:18] + "00")
+    add_fund(db, child, lei=(child + "X" * 18)[:18] + "00")
+    lei = db.execute("SELECT lei FROM funds WHERE series_key=?", (child,)).fetchone()[0]
+    add_position(db, parent, issuer_cat="RF", asset_cat="EC", lei=lei, pct=0.5)
+
+
+def test_asset_type_map():
+    assert [asset_type(*a) for a in [("EC", "CORP", None), ("EC", "RF", None), ("STIV", "RF", None), ("DBT", "UST", None),
+                                     ("DIR", "CORP", "FUT"), ("EP", "CORP", None), ("ABS-MBS", "USGSE", None)]] == \
+           ["stock", "fund", "cash", "bond", "derivative", "other", "bond"]
+
+
+def test_bond_type_map():
+    assert [bond_type(*a) for a in [("UST", "DBT"), ("USGA", "DBT"), ("USGSE", "DBT"), ("MUN", "DBT"), ("NUSS", "DBT"),
+                                    ("CORP", "ABS-MBS"), ("CORP", "DBT")]] == \
+           ["treasury", "agency", "agency", "muni", "foreign_gov", "securitized", "corporate"]
+
+
+def test_fund_of_funds_flattens_by_lei(db):
+    add_fund(db, "PARENT")
+    add_position(db, "PARENT", issuer_cat="RF", asset_cat="EC", lei=CHILD_LEI, pct=0.40)
+    add_fund(db, "CHILD", lei=CHILD_LEI)
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, pct=0.10)
+    doc = build_fund(db, "PARENT")
+    row = next(p for p in doc["pos"] if p["k"] == AAPL_LEI)
+    assert row["p"] == pytest.approx(0.04) and row["via"] == "CHILD"
+    assert doc["fof"][0] == {"s": "CHILD", "w": 0.40, "asof": ANY}
+
+
+def test_fof_cusip_fallback(db):  # Review Focus 5
+    add_fund(db, "CHILD")
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, pct=1.0)
+    add_position(db, "PARENT", issuer_cat="RF", asset_cat="EC", lei=None, cusip="922908652", pct=0.5)
+    add_idmap(db, "922908652", ticker="VTSNX")
+    add_ticker(db, "VTSNX", series_key="CHILD")
+    assert any(p.get("via") == "CHILD" for p in build_fund(db, "PARENT")["pos"])
+
+
+def test_unmatched_fund_counts_as_not_classified(db):  # Review Focus 5
+    add_position(db, "PARENT", issuer_cat="RF", asset_cat="EC", lei=None, cusip=None, pct=0.3)
+    doc = build_fund(db, "PARENT")
+    assert any(p["a"] == "fund" for p in doc["pos"]) and doc["x"]["alloc"]["long"]["not_classified"] >= 0.3
+
+
+def test_leveraged_long_short_net(db):  # Review Focus 4
+    add_position(db, "LEV", name="A", country="US", pct=1.20)
+    add_position(db, "LEV", name="B", country="US", pct=-0.40)
+    a = build_fund(db, "LEV")["x"]["alloc"]
+    assert a["long"]["us_stock"] == pytest.approx(1.20) and a["short"]["us_stock"] == pytest.approx(0.40)
+    assert a["net"]["us_stock"] == pytest.approx(0.80) and a["net"]["cash"] == pytest.approx(0.20)
+
+
+def test_share_classes_merge(db):
+    add_position(db, "F", name="Alphabet Inc Class A", lei=GOOGL_LEI, pct=0.02)
+    add_position(db, "F", name="Alphabet Inc Class C", lei=GOOGL_LEI, pct=0.018)
+    rows = [p for p in build_fund(db, "F")["pos"] if p["k"] == GOOGL_LEI]
+    assert len(rows) == 1 and rows[0]["p"] == pytest.approx(0.038)
+
+
+def test_fold_after_exposures(db):
+    add_position(db, "F", name="Big", sector="technology", pct=0.5)
+    add_position(db, "F", name="Tiny1", sector="energy", pct=0.00005)
+    add_position(db, "F", name="Tiny2", sector="energy", pct=0.00004)
+    doc = build_fund(db, "F")
+    assert len(doc["pos"]) == 1 and doc["other"] == pytest.approx(0.00009) and doc["x"]["sector"]["energy"] > 0
+
+
+def test_cycle_is_safe(db):
+    link(db, "A", "B")
+    link(db, "B", "A")
+    build_fund(db, "A")  # returns without recursion error
+
+
+def test_depth_limit_is_three(db):
+    for i in range(6):
+        link(db, f"L{i}", f"L{i + 1}")
+    add_position(db, "L6", name="Deep", lei=AAPL_LEI, pct=1.0)
+    doc = build_fund(db, "L0")
+    # L0 -> L1 -> L2 -> L3 is three levels below L0; L3's fund holding is not looked through.
+    assert not any(p["k"] == AAPL_LEI for p in doc["pos"])
+    assert any(p["a"] == "fund" for p in doc["pos"])
+
+
+def test_via_is_top_level_child(db):
+    link(db, "TOP", "MID")
+    link(db, "MID", "LOW")
+    add_position(db, "LOW", name="Apple Inc", lei=AAPL_LEI, pct=1.0)
+    doc = build_fund(db, "TOP")
+    row = next(p for p in doc["pos"] if p["k"] == AAPL_LEI)
+    assert row["via"] == "MID" and row["p"] == pytest.approx(0.25)
+    assert [f["s"] for f in doc["fof"]] == ["MID"]
+
+
+def test_no_cusip_or_isin_in_document(db):
+    add_position(db, "F", cusip="123456789", isin="US1234567890", pct=0.4)
+    add_position(db, "F", name="Named", cusip="987654321", isin="US9876543210", pct=0.3)
+    text = json.dumps(build_fund(db, "F"))
+    for s in ("123456789", "US1234567890", "987654321", "US9876543210"):
+        assert s not in text
+    assert "U:F:1" in text
+
+
+def test_cross_fund_lei_reconciliation(db):
+    add_idmap(db, "JP3633400001", figi="BBG000BJ1111", name="Toyota Motor Corp")
+    add_position(db, "A", name="Toyota Motor Corp", lei=TOYOTA_LEI, isin="JP3633400001", pct=0.1)
+    add_position(db, "B", name="TOYOTA MOTOR CORP", lei=None, isin="JP3633400001", pct=0.2)
+    assert [p["k"] for p in build_fund(db, "A")["pos"]] == [TOYOTA_LEI]
+    assert [p["k"] for p in build_fund(db, "B")["pos"]] == [TOYOTA_LEI]
+
+
+def test_bondmix_by_type(db):
+    add_position(db, "B", name="T", asset_cat="DBT", issuer_cat="UST", pct=0.3)
+    add_position(db, "B", name="G", asset_cat="DBT", issuer_cat="USGA", pct=0.1)
+    add_position(db, "B", name="M", asset_cat="DBT", issuer_cat="MUN", pct=0.1)
+    add_position(db, "B", name="C", asset_cat="DBT", issuer_cat="CORP", pct=0.3)
+    add_position(db, "B", name="S", asset_cat="ABS-MBS", issuer_cat="USGSE", pct=0.2)
+    mix = build_fund(db, "B")["x"]["bondmix"]
+    assert mix["treasury"] == pytest.approx(0.3) and mix["agency"] == pytest.approx(0.1) and mix["muni"] == pytest.approx(0.1)
+    assert mix["corporate"] == pytest.approx(0.3) and mix["securitized"] == pytest.approx(0.2)
+    assert mix["not_classified"] == 0 and mix["foreign_gov"] == 0
+
+
+def test_stock_exposures_are_shares_of_long_stock(db):
+    add_position(db, "S", name="A", country="US", sector="technology", size="L", style="G", pct=0.3)
+    add_position(db, "S", name="B", country="JP", sector="industrials", size="M", style="V", pct=0.1)
+    add_position(db, "S", name="C", country="US", pct=0.1)
+    x = build_fund(db, "S")["x"]
+    assert x["sector"]["technology"] == pytest.approx(0.6) and x["sector"]["industrials"] == pytest.approx(0.2)
+    assert x["sector"]["not_classified"] == pytest.approx(0.2)
+    assert x["region"]["japan"] == pytest.approx(0.2) and x["region"]["north_america"] == pytest.approx(0.8)
+    assert x["ss"]["LG"] == pytest.approx(0.6) and x["ss"]["MV"] == pytest.approx(0.2) and x["ss"]["not_classified"] == pytest.approx(0.2)
+    assert sum(x["sector"].values()) == pytest.approx(1.0)
+
+
+def test_no_stock_gives_zero_exposures(db):
+    add_position(db, "B", name="T", asset_cat="DBT", issuer_cat="UST", pct=0.5)
+    x = build_fund(db, "B")["x"]
+    assert all(v == 0 for v in x["sector"].values()) and "not_classified" in x["sector"]
+    assert all(v == 0 for v in x["ss"].values()) and "not_classified" in x["region"]
+
+
+def test_cov_and_partial(db):
+    add_position(db, "C", name="A", country="US", pct=0.6)
+    add_position(db, "C", name="B", pct=0.2)  # stock, country unknown
+    doc = build_fund(db, "C")
+    assert doc["cov"] == pytest.approx(0.8) and doc["partial"] is False
+    add_position(db, "D1", name="Fut", asset_cat="DIR", deriv_cat="FUT", pct=0.06)
+    add_position(db, "D2", name="Fut", asset_cat="DIR", deriv_cat="FUT", pct=0.04)
+    add_position(db, "D2", name="Stk", country="US", pct=0.8)
+    assert build_fund(db, "D1")["partial"] is True and build_fund(db, "D2")["partial"] is False
+    add_position(db, "D3", name="Fut", asset_cat="DIR", deriv_cat="FUT", pct=0.01)  # 99% cash remainder with derivatives
+    assert build_fund(db, "D3")["partial"] is True
+
+
+def test_fof_bond_stats_are_child_weighted(db):
+    add_fund(db, "P")
+    for lei, w, dur, ig in (("AAAA0000000000000001", 0.5, 6.0, 0.9), ("AAAA0000000000000002", 0.3, 4.0, 0.7), ("AAAA0000000000000003", 0.1, None, None)):
+        add_fund(db, lei[-1], lei=lei, dur=dur, ig=ig)
+        add_position(db, lei[-1], name="x" + lei[-1], lei=AAPL_LEI, pct=1.0)
+        add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=w)
+    bond = build_fund(db, "P")["x"]["bond"]
+    assert bond["dur"] == pytest.approx((6 * 0.5 + 4 * 0.3) / 0.8) and bond["ig"] == pytest.approx((0.9 * 0.5 + 0.7 * 0.3) / 0.8)
+
+
+def test_document_header_and_ordering(db):
+    add_fund(db, "H", name="Hello Fund", report_date="2026-09-30", net_assets=5e8)
+    add_position(db, "H", name="Small", country="US", pct=0.01)
+    add_position(db, "H", name="Large", country="US", pct=0.20)
+    add_position(db, "H", name="Mid", country="US", pct=0.01)
+    doc = build_fund(db, "H")
+    assert (doc["s"], doc["n"], doc["asof"], doc["filed"], doc["src"], doc["na"]) == ("H", "Hello Fund", "2026-09-30", "2026-11-24", "sec_nport", 5e8)
+    assert doc["stale"] is False and doc["alt"] is None and doc["fof"] == [] and doc["url"] == "https://example/H"
+    assert [p["p"] for p in doc["pos"]] == [0.2, 0.01, 0.01]
+    assert [p["k"] for p in doc["pos"]][1:] == sorted(p["k"] for p in doc["pos"])[1:]
+    assert all(None not in p.values() for p in doc["pos"])
+
+
+def test_all_funds_skips_a_broken_fund(db):
+    add_position(db, "GOOD", name="A", country="US", pct=0.5)
+    add_position(db, "BAD", name="B", country="US", pct="oops")
+    add_position(db, "ZOK", name="C", country="US", pct=0.5)
+    assert [s for s, _ in all_funds(db)] == ["GOOD", "ZOK"]
