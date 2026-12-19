@@ -8,6 +8,24 @@ from pipeline import net
 
 DAILY_URL = "https://www.sec.gov/Archives/edgar/daily-index/{y}/QTR{q}/form.{ymd}.idx"
 _SPLIT_FORM = re.compile(r"\s{2,}")
+OUTAGE_DAYS = 3        # this many weekdays in a row with no index is an outage, not a holiday
+
+
+class NoIndex(list):
+    """An empty `form_idx` result that also says the day had no index file (a weekend, a holiday, a closure)."""
+
+
+class IndexOutage(RuntimeError):
+    """No daily index for OUTAGE_DAYS or more weekdays in a row: EDGAR is down or refusing requests."""
+
+
+def weekday_misses(misses: list[str], day: date, found: bool) -> list[str]:
+    """The run of weekdays with no index ending at `day`, given the run ending before it. Weekends leave it alone."""
+    if found:
+        return []
+    if day.weekday() >= 5 or day.isoformat() in misses:
+        return misses
+    return misses + [day.isoformat()]
 
 
 def parse_form_idx(text: str) -> list[dict]:
@@ -38,12 +56,15 @@ def parse_form_idx(text: str) -> list[dict]:
 
 
 def form_idx(day: date) -> list[dict]:
-    """The filings indexed for one day. A weekend or holiday has no file: that is [], not an error."""
+    """The filings indexed for one day. A weekend or holiday has no file: that is an empty NoIndex, not an error.
+
+    SEC Archives answer 403 (a short error page), not 404, for a file that does not exist, so both mean "no index".
+    A run of them on weekdays is how callers tell an outage from a holiday (OUTAGE_DAYS)."""
     url = DAILY_URL.format(y=day.year, q=(day.month - 1) // 3 + 1, ymd=day.strftime("%Y%m%d"))
     try:
         body = net.get(url)
     except net.FetchError as e:
-        if e.status == 404:
-            return []
+        if e.status in (403, 404):
+            return NoIndex()
         raise
     return parse_form_idx(body.decode("latin-1"))

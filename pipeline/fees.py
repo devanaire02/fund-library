@@ -403,44 +403,89 @@ def _fix_rows(rows: list[dict], instances: dict[str, str]) -> None:
             log.warning("instance did not parse: %s", full)
 
 
+def _quarter_end(y: int, q: int) -> date:
+    return date(y, 3 * q, 31 if q in (1, 4) else 30)
+
+
+def _rr_files(month: str, today: date) -> list[str]:
+    """The data-set files that may hold a month, in the order to try.
+
+    The SEC keeps only the last two or so months as monthly files (`2026-11`); older months are merged into quarter
+    files (`2026q3`), and the quarters of earlier years into year files (`2024`). A quarter file is only tried once
+    the quarter is over, and a year file once the year is over: before then neither can exist."""
+    y, m = int(month[:4]), int(month[5:7])
+    q = (m - 1) // 3 + 1
+    files = [month]
+    if _quarter_end(y, q) < today:
+        files.append(f"{y:04d}q{q}")
+    if y < today.year:
+        files.append(f"{y:04d}")
+    return files
+
+
+def _load_rr_file(conn, body: bytes, month: str, out: dict) -> None:
+    """Parse one data-set zip and write its rows; meta `rr_loaded` moves to `month` in the same transaction.
+
+    Raises zipfile.BadZipFile, ValueError or duckdb.Error with nothing written."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        _extract(body, folder)
+        del body
+        fee_rows, ret_rows, names = parse_rr(folder)
+        _fix_rows(fee_rows, _instance_files(folder))
+    with store.transaction(conn):
+        out["fees"] += _upsert_fees(conn, fee_rows, "sec_rr")
+        out["returns"] += _upsert_returns(conn, ret_rows)
+        conn.executemany("UPDATE tickers SET name = ? WHERE class_id = ? AND COALESCE(src, '') != 'override'",
+                         [(n, c) for c, n in names.items()])
+        store.set_meta(conn, "rr_loaded", month)
+
+
 def refresh_monthly(conn) -> dict:
-    """Load every data-set month newer than meta `rr_loaded`, oldest first, then apply the overrides' fees last."""
+    """Load every data-set month newer than meta `rr_loaded`, oldest first, then apply the overrides' fees last.
+
+    Each month comes from its own monthly file or, when that is gone, from the quarter or year file that holds it
+    (see _rr_files). Each file is fetched at most once a run; a month covered by a file already loaded this run counts
+    as loaded. Rows a later file repeats are rewritten under the usual rule (filed >= stored)."""
     today = _today()
     last = store.get_meta(conn, "rr_loaded")
     month = _month_after(last) if last else _months_back(today, FIRST_RUN_MONTHS)
     this = f"{today.year:04d}-{today.month:02d}"
-    out = {"months": [], "skipped": [], "fees": 0, "returns": 0, "overrides": 0, "error": None}
-    while month <= this:
-        url = f"{RR_BASE}{month}_rr1.zip"
-        try:
-            body = net.get(url)
-        except net.FetchError as e:
-            if e.status == 404:
-                out["skipped"].append(month)
-                month = _month_after(month)
+    out = {"months": [], "files": [], "skipped": [], "fees": 0, "returns": 0, "overrides": 0, "error": None}
+    tried: dict[str, bool] = {}          # file -> loaded this run (True) or not there (False)
+    while month <= this and out["error"] is None:
+        files = _rr_files(month, today)
+        covered = any(tried.get(name) for name in files)      # a quarter or year file loaded this run holds the month
+        for name in [] if covered else files:
+            if name in tried:
                 continue
-            out["error"] = f"{month}: {e}"
-            log.error("stopping at %s: %s", month, e)
+            try:
+                body = net.get(f"{RR_BASE}{name}_rr1.zip")
+            except net.FetchError as e:
+                if e.status == 404:
+                    tried[name] = False
+                    continue
+                out["error"] = f"{name}: {e}"
+                break
+            try:
+                _load_rr_file(conn, body, month, out)
+            except (zipfile.BadZipFile, ValueError, duckdb.Error) as e:
+                out["error"] = f"{name}: {e}"
+                break
+            tried[name] = covered = True
+            out["files"].append(name)
             break
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                folder = Path(tmp)
-                _extract(body, folder)
-                del body
-                fee_rows, ret_rows, names = parse_rr(folder)
-                _fix_rows(fee_rows, _instance_files(folder))
-        except (zipfile.BadZipFile, ValueError, duckdb.Error) as e:
-            out["error"] = f"{month}: {e}"
-            log.error("stopping at %s: %s", month, e)
+        if out["error"] is not None:
+            log.error("stopping at %s: %s", month, out["error"])
             break
-        with store.transaction(conn):
-            out["fees"] += _upsert_fees(conn, fee_rows, "sec_rr")
-            out["returns"] += _upsert_returns(conn, ret_rows)
-            conn.executemany("UPDATE tickers SET name = ? WHERE class_id = ? AND COALESCE(src, '') != 'override'",
-                             [(n, c) for c, n in names.items()])
+        if covered:
             store.set_meta(conn, "rr_loaded", month)
-        out["months"].append(month)
+            out["months"].append(month)
+        else:
+            out["skipped"].append(month)
         month = _month_after(month)
+    log.info("risk/return data sets: loaded %s; no file for %s", ", ".join(out["files"]) or "none",
+             ", ".join(out["skipped"]) or "none")
     with store.transaction(conn):
         out["overrides"] = _apply_overrides(conn, _load_overrides())
     return out
@@ -450,8 +495,20 @@ def refresh_daily(conn, day: date) -> int:
     """Upsert fees from the day's new 485BPOS / 497 filings (XBRL instances) of CIKs that own a class with no fees row.
 
     Every known class in those filings is written under the monthly rule (filed >= stored; override rows are protected).
-    Returns the number of rows written."""
-    rows = [r for r in edgar.form_idx(day) if r["form"] in DAILY_FORMS]
+    Returns the number of rows written.
+
+    A day with no index (a holiday) is skipped. The run of weekdays with none is kept in meta `fees_daily_misses`;
+    reaching edgar.OUTAGE_DAYS raises edgar.IndexOutage, the step's failure signal. A day with an index ends the run."""
+    found = edgar.form_idx(day)
+    missing = isinstance(found, edgar.NoIndex)
+    misses = edgar.weekday_misses(json.loads(store.get_meta(conn, "fees_daily_misses") or "[]"), day, not missing)
+    store.set_meta(conn, "fees_daily_misses", json.dumps(misses))
+    if missing:
+        log.info("fees: no daily index for %s; skipped", day)
+        if len(misses) >= edgar.OUTAGE_DAYS and misses[-1] == day.isoformat():
+            raise edgar.IndexOutage(f"no EDGAR daily index for {len(misses)} weekdays in a row ({misses[0]} to {misses[-1]})")
+        return 0
+    rows = [r for r in found if r["form"] in DAILY_FORMS]
     known = {c for (c,) in conn.execute("SELECT class_id FROM tickers WHERE class_id IS NOT NULL")}
     ciks = {str(int(c)) for (c,) in conn.execute(
         "SELECT DISTINCT t.cik FROM tickers t LEFT JOIN fees f ON f.class_id = t.class_id WHERE f.class_id IS NULL AND t.cik IS NOT NULL")}

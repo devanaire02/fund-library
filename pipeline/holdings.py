@@ -360,10 +360,11 @@ def _process(conn, acc: str, form: str, ciks: list[str], day: date) -> int:
     return wrote
 
 
-def _daily(conn, day: date) -> tuple[int, int]:
-    """(funds written, filings that failed and will be retried) for one day's index."""
+def _daily(conn, day: date) -> tuple[int, int, bool]:
+    """(funds written, filings that failed and will be retried, whether the day had no index) for one day's index."""
     by_acc: dict[str, dict] = {}
-    for row in edgar.form_idx(day):
+    rows = edgar.form_idx(day)
+    for row in rows:
         if row["form"] not in FORMS:
             continue
         acc = _accession(row["path"])
@@ -387,7 +388,7 @@ def _daily(conn, day: date) -> tuple[int, int]:
         except Exception:
             failed += 1
             log.exception("%s: failed; will retry", acc)
-    return written, failed
+    return written, failed, isinstance(rows, edgar.NoIndex)
 
 
 def daily(conn, day: date) -> int:
@@ -398,18 +399,25 @@ def daily(conn, day: date) -> int:
 def catch_up(conn, today: date) -> int:
     """Run `daily` for each weekday after `daily_through` up to today minus two days (LAG_DAYS), at most MAX_DAYS a run.
 
-    The lag is deliberate: EDGAR posts a day's form index that evening, and `edgar.form_idx` returns [] for a
-    404, so an early-morning run cannot tell yesterday's not-yet-posted index from a holiday. Reading it would
+    The lag is deliberate: EDGAR posts a day's form index that evening, and a day with no index reads as a holiday,
+    so an early-morning run cannot tell yesterday's not-yet-posted index from a holiday. Reading it would
     silently lose that day's filings until the next bulk set.
 
     With no `daily_through` it starts the day after the loaded bulk quarter ends. A day that had failed
     fetches stays in meta `daily_retry` and is tried again first on the next runs (MAX_RETRIES times).
+
+    A weekday with no index (a holiday) is skipped. The run of such weekdays is kept in meta `daily_misses` across runs;
+    a later weekday that has an index ends it. When the run still stands at edgar.OUTAGE_DAYS or more after the last day
+    read, that is an outage: `daily_through` goes back to the day before the run began, so those days are read again,
+    and edgar.IndexOutage is raised (the step's failure signal). Reading on past the third miss within a run lets a real
+    cluster of closures (a holiday with extra closing days around it) clear as soon as a day with an index is in reach.
     """
     written = 0
     retry = json.loads(store.get_meta(conn, "daily_retry") or "{}")
     for key in sorted(retry):
-        w, failed = _daily(conn, date.fromisoformat(key))
+        w, failed, missing = _daily(conn, date.fromisoformat(key))
         written += w
+        failed = failed or missing        # the day had an index before: its absence now is a fetch problem
         if failed and retry[key] + 1 < MAX_RETRIES:
             retry[key] += 1
         else:
@@ -426,16 +434,28 @@ def catch_up(conn, today: date) -> int:
         log.warning("catch_up: no daily_through and no bulk quarter loaded; nothing to start from")
         store.set_meta(conn, "daily_retry", json.dumps(retry))
         return written
+    misses = json.loads(store.get_meta(conn, "daily_misses") or "[]")
     end, d, done = today - timedelta(days=LAG_DAYS), start, 0
     while d <= end and done < MAX_DAYS:
         if d.weekday() < 5:
-            w, failed = _daily(conn, d)
+            w, failed, missing = _daily(conn, d)
             written += w
             done += 1
             if failed:
                 retry[d.isoformat()] = 1
+            if missing:
+                log.info("catch_up: no daily index for %s; skipped", d)
+            elif len(misses) >= edgar.OUTAGE_DAYS:
+                log.warning("catch_up: no daily index from %s to %s, but %s has one: those were closures", misses[0], misses[-1], d)
+            misses = edgar.weekday_misses(misses, d, not missing)
         store.set_meta(conn, "daily_through", d.isoformat())
+        store.set_meta(conn, "daily_misses", json.dumps(misses))
         store.set_meta(conn, "daily_retry", json.dumps(retry))
         d += timedelta(days=1)
     store.set_meta(conn, "daily_retry", json.dumps(retry))
+    if len(misses) >= edgar.OUTAGE_DAYS:
+        store.set_meta(conn, "daily_through", (date.fromisoformat(misses[0]) - timedelta(days=1)).isoformat())
+        store.set_meta(conn, "daily_misses", "[]")
+        raise edgar.IndexOutage(f"no EDGAR daily index for {len(misses)} weekdays in a row ({misses[0]} to {misses[-1]}); "
+                                "they will be read again next run")
     return written

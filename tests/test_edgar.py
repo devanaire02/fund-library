@@ -41,3 +41,26 @@ def test_form_idx_parses(monkeypatch):
     body = (FIX / "daily_form_idx.txt").read_bytes()
     monkeypatch.setattr(net, "get", lambda url, **kw: body)
     assert len(edgar.form_idx(date(2026, 12, 18))) == 19
+
+
+def test_form_idx_403_is_no_index_that_day(monkeypatch):
+    # SEC Archives answer 403 with a short error page, not 404, for an index file that does not exist
+    monkeypatch.setattr(net, "get", lambda url, **kw: (_ for _ in ()).throw(net.FetchError(403, url)))
+    got = edgar.form_idx(date(2026, 10, 12))
+    assert got == [] and isinstance(got, edgar.NoIndex)
+
+
+def test_form_idx_other_status_still_raises(monkeypatch):
+    monkeypatch.setattr(net, "get", lambda url, **kw: (_ for _ in ()).throw(net.FetchError(500, url)))
+    try:
+        edgar.form_idx(date(2026, 10, 12))
+    except net.FetchError as e:
+        assert e.status == 500
+    else:
+        raise AssertionError("expected FetchError")
+
+
+def test_form_idx_found_is_a_plain_list(monkeypatch):
+    body = (FIX / "daily_form_idx.txt").read_bytes()
+    monkeypatch.setattr(net, "get", lambda url, **kw: body)
+    assert not isinstance(edgar.form_idx(date(2026, 12, 18)), edgar.NoIndex)

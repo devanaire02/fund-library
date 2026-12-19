@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from pipeline import fees, net, store
+from pipeline import edgar, fees, net, store
 from pipeline.fees import fix_precision, parse_rr, tcr
 from tests.helpers import ROOT
 
@@ -317,7 +317,10 @@ def test_monthly_first_run_starts_18_months_back_and_all_404_leaves_meta(tmp_pat
     asked = stub(monkeypatch, {})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
     fees.refresh_monthly(conn)
-    assert asked[0] == BASE + "2025-06_rr1.zip" and asked[-1] == BASE + "2026-12_rr1.zip" and len(asked) == 19
+    monthly = [u for u in asked if len(u) == len(BASE + "2025-06_rr1.zip") and u[len(BASE) + 4] == "-"]
+    assert monthly[0] == BASE + "2025-06_rr1.zip" and monthly[-1] == BASE + "2026-12_rr1.zip" and len(monthly) == 19
+    # plus each ended quarter's file and the past year's file, once each
+    assert len(asked) == 19 + 6 + 1
     assert store.get_meta(conn, "rr_loaded") is None
 
 
@@ -502,3 +505,124 @@ def test_monthly_reports_a_failed_month_in_error(tmp_path, monkeypatch, conn):
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
     out = fees.refresh_monthly(conn)
     assert out["error"] and "2026-11" in out["error"]
+
+
+# ---- quarter and year files (the SEC keeps only the last months as monthly files) ----
+
+def _q(name):
+    return BASE + name + "_rr1.zip"
+
+
+def test_first_run_loads_quarter_files_for_old_months_and_monthly_for_recent(tmp_path, monkeypatch, conn):
+    zips = {}
+    for i, q in enumerate(["2025q2", "2025q3", "2025q4", "2026q1", "2026q2", "2026q3"]):
+        zips[_q(q)] = make_zip(tmp_path, q, num=[fact("ExpensesOverAssets", 0.0100 - i * 0.0005)],
+                               sub=[sub("A1", filed=f"2026-0{i + 1}-15")])
+    zips[_q("2026-10")] = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)], sub=[sub("A1", filed="2026-10-20")])
+    zips[_q("2026-11")] = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
+    asked = stub(monkeypatch, zips)
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert out["error"] is None
+    assert out["files"] == ["2025q2", "2025q3", "2025q4", "2026q1", "2026q2", "2026q3", "2026-10", "2026-11"]
+    assert len(asked) == len(set(asked))                          # each file at most once
+    assert store.get_meta(conn, "rr_loaded") == "2026-11"
+    assert conn.execute("SELECT gross, filed FROM fees WHERE class_id='C1'").fetchone() == (0.0055, "2026-11-20")
+    # December's monthly file is not out yet, and its quarter has not ended: no quarter file is asked for
+    assert out["skipped"] == ["2026-12"] and _q("2026q4") not in asked
+
+
+def test_a_month_whose_monthly_file_is_missing_falls_back_to_its_quarter(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-06")
+    z = make_zip(tmp_path, "q3", num=[fact("ExpensesOverAssets", .0070)], sub=[sub("A1", filed="2026-09-01")])
+    asked = stub(monkeypatch, {_q("2026q3"): z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert asked[:2] == [_q("2026-07"), _q("2026q3")]
+    # August and September are in the quarter file already loaded: their monthly files are not asked for
+    assert asked.count(_q("2026q3")) == 1 and _q("2026-08") not in asked and _q("2026-09") not in asked
+    assert out["files"] == ["2026q3"] and out["months"] == ["2026-07", "2026-08", "2026-09"]
+    assert store.get_meta(conn, "rr_loaded") == "2026-09"
+    assert conn.execute("SELECT gross FROM fees WHERE class_id='C1'").fetchone() == (0.007,)
+
+
+def test_a_past_year_with_no_quarter_file_falls_back_to_the_year_file(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2024-10")
+    monkeypatch.setattr(fees, "_today", lambda: date(2025, 3, 10))
+    z = make_zip(tmp_path, "y24", num=[fact("ExpensesOverAssets", .0080)], sub=[sub("A1", filed="2024-12-01")])
+    asked = []
+
+    def fake_get(url, **kw):
+        asked.append(url)
+        if url == _q("2024"):
+            return z
+        raise net.FetchError(404, url)
+    monkeypatch.setattr(net, "get", fake_get)
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert asked[:3] == [_q("2024-11"), _q("2024q4"), _q("2024")]
+    assert len(asked) == len(set(asked)) and _q("2024-12") not in asked      # December is in the year file
+    assert out["files"] == ["2024"] and store.get_meta(conn, "rr_loaded") == "2024-12"
+    # 2025: months not out, 2025q1 not over yet, and the year is not past: nothing else is asked
+    assert _q("2025q1") not in asked and _q("2025") not in asked
+
+
+def test_each_fallback_file_is_fetched_once_even_when_missing(tmp_path, monkeypatch, conn):
+    asked = stub(monkeypatch, {})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert len(asked) == len(set(asked))
+    assert asked.count(_q("2025q3")) == 1 and asked.count(_q("2025")) == 1
+    assert _q("2026") not in asked                                # this year is not over
+    assert out["files"] == [] and store.get_meta(conn, "rr_loaded") is None
+
+
+def test_monthly_logs_files_loaded_and_skipped(tmp_path, monkeypatch, conn, caplog):
+    store.set_meta(conn, "rr_loaded", "2026-09")
+    z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)])
+    stub(monkeypatch, {_q("2026-10"): z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    with caplog.at_level("INFO", logger="pipeline.fees"):
+        fees.refresh_monthly(conn)
+    line = next(r.getMessage() for r in caplog.records if "loaded" in r.getMessage())
+    assert "2026-10" in line and "2026-11" in line and "2026-12" in line
+
+
+# ---- refresh_daily: days with no index ----------------------------------
+
+def _idx_url(d):
+    return f"https://www.sec.gov/Archives/edgar/daily-index/{d.year}/QTR{(d.month - 1) // 3 + 1}/form.{d:%Y%m%d}.idx"
+
+
+def test_daily_missing_index_is_skipped(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    stub(monkeypatch, {}, extra={_idx_url(date(2026, 10, 12)): net.FetchError(403, "x")})
+    assert fees.refresh_daily(c, date(2026, 10, 12)) == 0
+
+
+def test_daily_three_missing_weekdays_in_a_row_is_an_outage(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    days = [date(2026, 10, 9), date(2026, 10, 10), date(2026, 10, 11), date(2026, 10, 12)]   # Fri, Sat, Sun, Mon
+    stub(monkeypatch, {}, extra={_idx_url(d): net.FetchError(403, "x") for d in days})
+    for d in days:                    # the weekend does not count
+        fees.refresh_daily(c, d)
+    stub(monkeypatch, {}, extra={_idx_url(date(2026, 10, 13)): net.FetchError(404, "x")})
+    with pytest.raises(edgar.IndexOutage):
+        fees.refresh_daily(c, date(2026, 10, 13))
+
+
+def test_daily_found_index_clears_the_misses(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    stub(monkeypatch, {}, extra={_idx_url(date(2026, 10, 12)): net.FetchError(403, "x"),
+                                 _idx_url(date(2026, 10, 13)): net.FetchError(403, "x"),
+                                 _idx_url(date(2026, 10, 14)): IDX.encode(),
+                                 _idx_url(date(2026, 10, 15)): net.FetchError(403, "x")})
+    for d in (date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14), date(2026, 10, 15)):
+        fees.refresh_daily(c, d)      # no outage: the 14th had an index
+
+
+def test_daily_other_status_still_fails(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    stub(monkeypatch, {}, extra={_idx_url(date(2026, 10, 12)): net.FetchError(401, "x")})
+    with pytest.raises(net.FetchError):
+        fees.refresh_daily(c, date(2026, 10, 12))

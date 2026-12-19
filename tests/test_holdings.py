@@ -509,3 +509,93 @@ def test_catch_up_gives_up_on_a_day_after_five_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "get", lambda *a, **k: (_ for _ in ()).throw(net.FetchError(503, "x")))
     catch_up(c, date(2026, 12, 19))
     assert json.loads(store.get_meta(c, "daily_retry")) == {}
+
+
+# ---- catch_up: days with no index ---------------------------------------
+
+EMPTY_IDX = b"Description: Daily Index\n-----------------------------\n"
+
+
+def index_stub(monkeypatch, missing, status=403):
+    """net.get for daily indexes: the days in `missing` answer `status`, every other day an empty index."""
+    asked = []
+
+    def get(url, **k):
+        if "/daily-index/" not in url:
+            raise AssertionError(f"unexpected fetch {url}")
+        ymd = url.rsplit("form.", 1)[1][:8]
+        day = date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:]))
+        asked.append(day)
+        if day in missing:
+            raise net.FetchError(status, url)
+        return EMPTY_IDX
+    monkeypatch.setattr(net, "get", get)
+    return asked
+
+
+def test_catch_up_skips_a_holiday_index_and_continues(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    asked = index_stub(monkeypatch, {date(2026, 10, 12)})          # Columbus Day: the SEC answers 403
+    assert catch_up(c, date(2026, 10, 16)) == 0
+    assert asked == [date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)]
+    assert store.get_meta(c, "daily_through") == "2026-10-14"
+    assert json.loads(store.get_meta(c, "daily_retry")) == {}
+
+
+def test_catch_up_404_day_is_also_skipped(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12)}, status=404)
+    catch_up(c, date(2026, 10, 16))
+    assert store.get_meta(c, "daily_through") == "2026-10-14"
+
+
+def test_catch_up_three_missing_weekdays_in_a_row_is_an_outage(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)})
+    with pytest.raises(edgar.IndexOutage):
+        catch_up(c, date(2026, 10, 16))
+    # the missed days are read again next run (from the day before the first of them)
+    assert store.get_meta(c, "daily_through") == "2026-10-11"
+
+
+def test_catch_up_outage_marks_the_step_failed(tmp_path, monkeypatch):
+    from pipeline import build
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)})
+    run = build.Run(c, date(2026, 10, 16))
+    run.guard("catch_up", catch_up, c, date(2026, 10, 16))
+    assert run.failed == {"sec_nport"}
+
+
+def test_catch_up_counts_misses_across_runs(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)})
+    catch_up(c, date(2026, 10, 14))                                  # reads the 12th
+    catch_up(c, date(2026, 10, 15))                                  # reads the 13th
+    with pytest.raises(edgar.IndexOutage):
+        catch_up(c, date(2026, 10, 16))                              # the 14th: the third in a row
+    assert store.get_meta(c, "daily_through") == "2026-10-11"
+
+
+def test_catch_up_a_later_index_clears_a_run_of_closures(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2025-12-23")
+    # three weekday closures in a row (a holiday with extra closing days around it); the next Monday has an index
+    index_stub(monkeypatch, {date(2025, 12, 24), date(2025, 12, 25), date(2025, 12, 26)})
+    catch_up(c, date(2025, 12, 31))
+    assert store.get_meta(c, "daily_through") == "2025-12-29"
+    assert json.loads(store.get_meta(c, "daily_misses") or "[]") == []
+
+
+def test_catch_up_any_other_status_still_fails(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12)}, status=401)
+    with pytest.raises(net.FetchError):
+        catch_up(c, date(2026, 10, 16))
+    assert store.get_meta(c, "daily_through") == "2026-10-11"          # the weekend, not the failed Monday
