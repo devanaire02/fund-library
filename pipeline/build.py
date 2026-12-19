@@ -6,10 +6,12 @@ run carries on with the last good data. Exit 1 only when publishing fails or the
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import sys
+import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -33,6 +35,16 @@ def _now() -> datetime:
 
 def _warn(step: str, err: BaseException) -> None:
     print(f"::warning::{step}: {err}", flush=True)
+
+
+@contextlib.contextmanager
+def timed(step: str):
+    """Log how long a step took (`step fees took 69.2 s`), whether or not it failed."""
+    start = time.monotonic()
+    try:
+        yield
+    finally:
+        log.info("step %s took %.1f s", step, time.monotonic() - start)
 
 
 class Run:
@@ -193,19 +205,23 @@ def main(argv: list[str] | None = None) -> int:
         def step(name, fn, *a, **kw):
             if name in wanted:
                 print(f"step {name}", flush=True)
-                return run.guard(name, fn, *a, **kw)
+                with timed(name):
+                    return run.guard(name, fn, *a, **kw)
 
         step("tickers", tickers.refresh, conn)
         step("bulk", step_bulk, run, args.cold)
         step("catch_up", holdings.catch_up, conn, today)
 
-        step("fees", fees.refresh_monthly, conn)
-        if "fees" in wanted:       # the form index is posted the evening of its day, so ask for yesterday's
-            run.guard("fees", fees.refresh_daily, conn, today - timedelta(days=1))
+        if "fees" in wanted:       # the form index is posted the evening of its day, so the daily part asks for yesterday's
+            print("step fees", flush=True)
+            with timed("fees"):
+                run.guard("fees", fees.refresh_monthly, conn)
+                run.guard("fees", fees.refresh_daily, conn, today - timedelta(days=1))
         step("identify", step_identify, run)
         if "classify" in wanted:
             print("step classify", flush=True)
-            step_classify(run)
+            with timed("classify"):
+                step_classify(run)
         out = step("style", style.refresh, conn, today=today)
         if "style" in wanted:      # a deferred month shows in the manifest; a run that did anything else clears it
             store.set_meta(conn, "style_waiting", str(out["waiting"]) if isinstance(out, dict) and out.get("waiting") else "")
@@ -213,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         if "yields" in wanted:
             if key is None:
                 run.skipped_tiingo = True
+                log.info("step yields skipped: no Tiingo key")
             else:
                 step("yields", taxdata.yields_refresh, conn, key, max_requests=25, today=today)
         save_ok(run)
@@ -223,7 +240,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print("step publish", flush=True)
         try:
-            step_publish(run)
+            with timed("publish"):
+                step_publish(run)
         except Exception as e:
             print(f"::error::publish: {e}", flush=True)
             log.exception("publish failed")

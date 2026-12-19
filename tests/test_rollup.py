@@ -276,9 +276,11 @@ def test_name_that_is_only_an_identifier_is_omitted(db):
     assert "n" not in build_fund(db, "F")["pos"][0]
 
 
-def test_final_check_raises_and_all_funds_skips(db):
-    add_fund(db, "BADNAME", name="Fund 123456789")
-    add_position(db, "BADNAME", name="Foo", cusip="123456789", pct=0.5)
+def test_final_check_raises_and_all_funds_skips(db, monkeypatch):
+    # the scrub takes identifiers out first, so the final check can only fire if the scrub misses one: switch it off
+    monkeypatch.setattr(rollup, "_scrub", lambda ctx, text: text)
+    add_fund(db, "BADNAME", name="Fund 037833100")
+    add_position(db, "BADNAME", name="Foo", cusip="037833100", pct=0.5)
     add_position(db, "GOOD", name="Foo", pct=0.5)
     with pytest.raises(ValueError):
         build_fund(db, "BADNAME")
@@ -408,3 +410,133 @@ def test_a_bond_part_duration_above_35_years_is_not_published(db):
         add_position(db, lei[-1], name="b" + lei[-1], asset_cat="DBT", issuer_cat="UST", pct=0.08 if dur > 3 else 0.5)
         add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=0.3)
     assert build_fund(db, "P")["x"]["bond"]["dur"] == pytest.approx(4.0)
+
+
+# ---- funds of funds from the bulk set: fund holdings coded as stock --------------------------
+
+def test_bulk_coded_fund_of_funds_is_looked_through_by_ticker(db):
+    # the bulk set codes the target-date fund's holdings of other funds as plain equity
+    add_fund(db, "PARENT", name="Target 2045")
+    add_position(db, "PARENT", name="Total Stock Market Index Fund", ticker="KIDSX", asset_cat="EC", issuer_cat="CORP", pct=0.5)
+    add_position(db, "PARENT", name="Money Market Fund", asset_cat="STIV", issuer_cat="RF", pct=0.02)
+    add_ticker(db, "KIDSX", "CHILD")
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, country="US", pct=0.06)
+    add_position(db, "CHILD", name="Alphabet Inc", lei=GOOGL_LEI, country="US", pct=0.04)
+    doc = build_fund(db, "PARENT")
+    assert doc["fof"] == [{"s": "CHILD", "w": 0.5, "asof": ANY}]
+    apple = next(p for p in doc["pos"] if p["k"] == AAPL_LEI)
+    assert apple["p"] == pytest.approx(0.03) and apple["via"] == "CHILD" and apple["a"] == "stock"
+    assert not any(p.get("t") == "KIDSX" for p in doc["pos"])          # the fund row itself is gone
+
+
+def test_bulk_coded_fund_holding_found_by_mapped_ticker_or_lei(db):
+    add_idmap(db, "US9229087690", figi="BBG000000001", ticker="KIDTX", name="TOTAL STOCK MKT IDX")
+    add_ticker(db, "KIDTX", "CHILD1")
+    add_fund(db, "CHILD2", lei="CHILD2LEI00000000099")
+    add_position(db, "PARENT", name="Total Stock", isin="US9229087690", asset_cat="EC", issuer_cat=None, pct=0.4)
+    add_position(db, "PARENT", name="Intl Stock", lei="CHILD2LEI00000000099", asset_cat="EP", issuer_cat="OTHER", pct=0.3)
+    add_position(db, "CHILD1", name="Apple Inc", lei=AAPL_LEI, pct=0.1)
+    add_position(db, "CHILD2", name="Toyota", lei=TOYOTA_LEI, pct=0.2)
+    doc = build_fund(db, "PARENT")
+    assert [f["s"] for f in doc["fof"]] == ["CHILD1", "CHILD2"]
+    assert next(p for p in doc["pos"] if p["k"] == AAPL_LEI)["via"] == "CHILD1"
+    assert next(p for p in doc["pos"] if p["k"] == TOYOTA_LEI)["p"] == pytest.approx(0.06)
+
+
+def test_plain_stock_whose_ticker_is_not_a_fund_is_unaffected(db):
+    add_ticker(db, "KIDSX", "CHILD")
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, pct=0.06)
+    add_position(db, "F", name="Microsoft", lei=GOOGL_LEI, ticker="MSFT", country="US", pct=0.3)
+    doc = build_fund(db, "F")
+    assert doc["fof"] == [] and [(p["k"], p["a"], p.get("t")) for p in doc["pos"]] == [(GOOGL_LEI, "stock", "MSFT")]
+
+
+def test_a_stock_row_naming_the_fund_itself_is_not_looked_through(db):
+    add_ticker(db, "SELFX", "F")
+    add_position(db, "F", name="Own shares", ticker="SELFX", lei=AAPL_LEI, pct=0.3)
+    doc = build_fund(db, "F")
+    assert doc["fof"] == [] and doc["pos"][0]["a"] == "stock"
+
+
+# ---- identifier-shaped values are scrubbed, not the whole fund ------------------------------
+
+APPLE_CUSIP, APPLE_ISIN, MSFT_CUSIP = "037833100", "US0378331005", "594918104"
+
+
+def test_identifier_shaped_values_are_scrubbed_and_the_guard_passes(db, tmp_path):
+    from pipeline import publish
+    # another fund holds the real identifiers, so the publish guard knows them
+    add_position(db, "OTHER", name="Apple Inc", cusip=APPLE_CUSIP, isin=APPLE_ISIN, pct=0.5)
+    add_position(db, "OTHER", name="Microsoft Corp", cusip=MSFT_CUSIP, pct=0.4)
+    add_idmap(db, "JP3633400009", ticker=MSFT_CUSIP)            # a mapping whose ticker field holds a CUSIP
+    add_fund(db, "F", name="Fund F")
+    add_position(db, "F", name="Widget Corp", lei=AAPL_LEI, ticker=APPLE_CUSIP, country="US", pct=0.3)
+    add_position(db, "F", name=f"Gadget {APPLE_ISIN} Holdings", lei=GOOGL_LEI, ticker="GDGT", country="US", pct=0.2)
+    add_position(db, "F", name="Gizmo Co", isin="JP3633400009", country="JP", pct=0.1)
+    doc = build_fund(db, "F")
+    assert doc["pos"] == [
+        {"k": AAPL_LEI, "n": "Widget Corp", "a": "stock", "p": 0.3, "c": "US"},                  # t dropped
+        {"k": GOOGL_LEI, "n": "Gadget Holdings", "t": "GDGT", "a": "stock", "p": 0.2, "c": "US"},  # ISIN taken out of n
+        {"k": "U:F:3", "n": "Gizmo Co", "a": "stock", "p": 0.1, "c": "JP"},                       # T:{cusip} rewritten, t dropped
+    ]
+    m = publish.write_site(db, tmp_path, sources={})
+    assert m["counts"]["dropped"] == 0
+    assert json.loads((tmp_path / "h" / "F.json").read_text())["pos"] == doc["pos"]
+
+
+def test_identifier_in_the_fund_name_is_scrubbed(db):
+    add_position(db, "OTHER", name="Apple Inc", cusip=APPLE_CUSIP, pct=0.5)
+    add_fund(db, "F", name=f"Fund {APPLE_CUSIP} Shares")
+    add_position(db, "F", name="Foo", lei=AAPL_LEI, pct=0.5)
+    assert build_fund(db, "F")["n"] == "Fund Shares"
+
+
+def test_a_junk_value_in_an_identifier_column_does_not_skip_the_fund(db):
+    # "CASH" in the CUSIP column is not an identifier: another row's name that contains it is fine
+    add_position(db, "F", name="Cash", cusip="CASH", asset_cat="STIV", issuer_cat="RF", pct=0.1)
+    add_position(db, "F", name="Cash Collateral Account", lei=AAPL_LEI, pct=0.2)
+    doc = build_fund(db, "F")
+    assert any(p.get("n") == "Cash Collateral Account" for p in doc["pos"])
+    assert [s for s, _ in all_funds(db)] == ["F"]
+
+
+def test_a_figi_shaped_like_an_isin_is_not_scrubbed(db):
+    from pipeline import idcheck
+    figi = next(f"BBG000B9XRY{d}" for d in "0123456789" if idcheck.isin_ok(f"BBG000B9XRY{d}"))
+    add_idmap(db, "US0000000001", figi=figi)
+    add_position(db, "F", name=None, isin="US0000000001", pct=0.5)
+    assert build_fund(db, "F")["pos"][0]["k"] == f"F:{figi}"
+
+
+# ---- caches do not change what is built -----------------------------------------------------
+
+def _family(db):
+    """Funds of funds sharing underlying funds, a cycle, a chain deeper than MAX_DEPTH and a bulk-coded holding."""
+    for child, names in (("IDX1", ["Apple Inc", "Alphabet Inc"]), ("IDX2", ["Toyota", "Treasury Note"])):
+        add_fund(db, child, lei=(child + "L" * 18)[:18] + "00", dur=6.0)
+        for i, nm in enumerate(names):
+            asset = ("DBT", "UST") if nm.startswith("Treasury") else ("EC", "CORP")
+            add_position(db, child, name=nm, lei=[AAPL_LEI, GOOGL_LEI, TOYOTA_LEI, None][(child == "IDX2") * 2 + i],
+                         cusip=None, asset_cat=asset[0], issuer_cat=asset[1], country="US", pct=0.3 + 0.1 * i)
+    add_ticker(db, "IDXTX", "IDX2")
+    for k, w in (("TD2030", 0.6), ("TD2040", 0.7), ("TD2050", 0.8)):
+        add_position(db, k, name="Index One", lei="IDX1" + "L" * 14 + "00", asset_cat="EC", issuer_cat="RF", pct=w)
+        add_position(db, k, name="Index Two", ticker="IDXTX", asset_cat="EC", issuer_cat="CORP", pct=1 - w - 0.02)
+        add_position(db, k, name="Cash", asset_cat="STIV", issuer_cat="RF", pct=0.02)
+    link(db, "CYA", "CYB")
+    link(db, "CYB", "CYA")
+    for i in range(4):
+        link(db, f"D{i}", f"D{i + 1}")
+    add_position(db, "D4", name="Deep", lei=AAPL_LEI, pct=1.0)
+    add_position(db, "D2", name="Index One", lei="IDX1" + "L" * 14 + "00", asset_cat="EC", issuer_cat="RF", pct=0.1)
+
+
+def test_caches_do_not_change_any_document(db, monkeypatch):
+    _family(db)
+    shared = dict(all_funds(db))                                # one context: positions and leaf rows are reused
+    monkeypatch.setattr(rollup._Ctx, "leaf", lambda self, series: None)
+    monkeypatch.setattr(rollup, "POSITIONS_CACHE_ROWS", 0)
+    alone = {k: build_fund(db, k) for k in shared}              # a fresh context per fund, no leaf rows
+    assert set(shared) >= {"TD2030", "TD2040", "TD2050", "CYA", "D0"}
+    assert json.dumps(shared, sort_keys=True) == json.dumps(alone, sort_keys=True)
+    assert shared["TD2040"]["fof"] and any(p.get("via") == "IDX2" for p in shared["TD2050"]["pos"])

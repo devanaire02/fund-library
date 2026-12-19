@@ -71,8 +71,8 @@ def test_site_is_rebuilt_from_empty(built_db, tmp_path):
 def _with_extra(monkeypatch, docs):
     real = rollup.all_funds
 
-    def gen(conn, today=None):
-        yield from real(conn, today)
+    def gen(conn, today=None, **kw):
+        yield from real(conn, today, **kw)
         yield from docs
     monkeypatch.setattr(publish.rollup, "all_funds", gen)
 

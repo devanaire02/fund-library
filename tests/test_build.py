@@ -213,7 +213,7 @@ def test_dropped_documents_warn(monkeypatch, workdir, capsys):
     stub_network_steps(monkeypatch)
     real = build.publish.rollup.all_funds
     monkeypatch.setattr(build.publish.rollup, "all_funds",
-                        lambda c, t=None: iter(list(real(c, t)) + [("S9", {"na": float("nan")})]))
+                        lambda c, t=None, **kw: iter(list(real(c, t, **kw)) + [("S9", {"na": float("nan")})]))
     assert build.main([]) == 0
     assert "::warning::publish: dropped 1 fund documents" in capsys.readouterr().out
 
@@ -263,3 +263,20 @@ def test_a_deferred_style_month_shows_in_the_manifest_and_clears(monkeypatch, wo
     monkeypatch.setattr(style, "refresh", lambda *a, **k: {"ok": True, "us_names": 3})
     assert build.main([]) == 0
     assert "waiting" not in manifest(workdir)["sources"]["sec_facts"]
+
+
+def test_each_step_logs_how_long_it_took(monkeypatch, workdir, caplog):
+    monkeypatch.setenv("TIINGO_API_KEY", "k")
+    stub_network_steps(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert build.main([]) == 0
+    took = {r.getMessage().split()[1] for r in caplog.records if r.name == "pipeline.build" and " took " in r.getMessage()}
+    assert took >= set(build.STEPS)
+
+
+def test_publish_logs_funds_built_and_seconds(built_db, tmp_path, caplog):
+    from pipeline import publish
+    with caplog.at_level("INFO", logger="pipeline.publish"):
+        m = publish.write_site(built_db, tmp_path, sources={})
+    line = next(r.getMessage() for r in caplog.records if r.name == "pipeline.publish" and "funds built" in r.getMessage())
+    assert str(m["counts"]["funds"]) in line and " s" in line

@@ -6,18 +6,20 @@ mix are worked out from every row, and only then do tiny positions fold into `ot
 Weights are decimal fractions. Unknown is never zero: it goes to `not_classified`, and a
 fund that cannot be looked through stays one `fund` row.
 
-No CUSIP or ISIN ever reaches a document: an issuer key built from one is replaced by the
-position's own `U:{series_key}:{n}`.
+No CUSIP or ISIN ever reaches a document. An issuer key built from one is replaced by the
+position's own `U:{series_key}:{n}`; a ticker that is one is dropped; one inside a name is taken out
+(see idcheck). A fund is only skipped if one still slips through, which the scrub rules out.
 """
 from __future__ import annotations
 
 import json
 import logging
 import re
+from collections import OrderedDict
 from datetime import date
 from typing import Iterator
 
-from pipeline import classify, identify
+from pipeline import classify, idcheck, identify
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +34,10 @@ REGIONS = ("north_america", "latin_america", "united_kingdom", "europe_developed
 SIZE_STYLES = tuple(a + b for a in "LMS" for b in "VBG")
 BOND_TYPES = ("treasury", "agency", "muni", "corporate", "foreign_gov", "securitized")
 NC = "not_classified"
+# Rows kept in memory between lookups. A fund's positions are read for its rows and again for its bond share, and the
+# big index funds that funds of funds hold are read again for every fund of funds: both are served from here.
+POSITIONS_CACHE_ROWS = 200_000
+LEAF_CACHE_ROWS = 400_000      # finished rows of underlying funds that hold no fund themselves
 
 
 def asset_type(asset_cat: str | None, issuer_cat: str | None, deriv_cat: str | None) -> str:
@@ -65,14 +71,21 @@ def _r(x: float) -> float:
 class _Ctx:
     """Lookups shared by every fund built in one run."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, banned: idcheck.Banned | None = None):
         self.conn = conn
         self._funds = None
         self._by_lei = None
         self._figi_lei = None
+        self._banned = banned
         self._sec: dict[str, dict | None] = {}
-        self._ticker_series: dict[str, str | None] = {}
+        self._tickers: dict[str, str | None] | None = None
+        self._with_positions: set[str] | None = None
         self._sec_by_ticker = None
+        self._pos: OrderedDict[str, list[dict]] = OrderedDict()
+        self._pos_rows = 0
+        self._leaf: OrderedDict[str, list[tuple[float, dict]]] = OrderedDict()
+        self._leaf_rows = 0
+        self._bond: dict[str, float] = {}
 
     @property
     def funds(self) -> dict[str, dict]:
@@ -100,7 +113,7 @@ class _Ctx:
             seen: dict[str, set] = {}
             rows = self.conn.execute(
                 "SELECT m.figi, p.lei FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) "
-                "WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL ORDER BY m.figi, p.lei").fetchall()
+                "WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL").fetchall()   # order does not matter: sets below
             for figi, lei in rows:
                 lei = lei.strip().upper()
                 if identify.LEI_RE.match(lei):
@@ -108,6 +121,13 @@ class _Ctx:
             # a FIGI that more than one LEI claims is ambiguous: leave it unmapped
             self._figi_lei = {f: next(iter(l)) for f, l in seen.items() if len(l) == 1}
         return self._figi_lei
+
+    @property
+    def banned(self) -> idcheck.Banned:
+        """Every real CUSIP and ISIN in `positions`: the set the publish guard checks against."""
+        if self._banned is None:
+            self._banned = idcheck.Banned(self.conn)
+        return self._banned
 
     def security(self, key: str) -> dict | None:
         if key not in self._sec:
@@ -141,21 +161,53 @@ class _Ctx:
     def ticker_series(self, ticker: str | None) -> str | None:
         if not ticker:
             return None
-        if ticker not in self._ticker_series:
-            row = self.conn.execute("SELECT series_key FROM tickers WHERE ticker = ?", (ticker,)).fetchone()
-            self._ticker_series[ticker] = row[0] if row else None
-        return self._ticker_series[ticker]
+        if self._tickers is None:
+            self._tickers = dict(self.conn.execute("SELECT ticker, series_key FROM tickers"))
+        return self._tickers.get(ticker)
 
     def positions(self, series_key: str) -> list[dict]:
+        """A series' stored positions, in order. The lists are shared: callers read them and never change them."""
+        hit = self._pos.get(series_key)
+        if hit is not None:
+            self._pos.move_to_end(series_key)
+            return hit
         cur = self.conn.execute(
             "SELECT p.series_key, p.n, p.name, p.title, p.lei, p.cusip, p.isin, p.ticker, p.pct, p.asset_cat, p.issuer_cat, p.country, p.deriv_cat, "
             "m.figi AS m_figi, m.ticker AS m_ticker, m.name AS m_name "
             "FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) WHERE p.series_key = ? ORDER BY p.n", (series_key,))
         cols = [c[0] for c in cur.description]
-        return [dict(zip(cols, r)) for r in cur.fetchall()]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        self._pos[series_key] = rows
+        self._pos_rows += len(rows)
+        while self._pos_rows > POSITIONS_CACHE_ROWS and len(self._pos) > 1:
+            self._pos_rows -= len(self._pos.popitem(last=False)[1])
+        return rows
 
     def has_positions(self, series_key: str) -> bool:
-        return self.conn.execute("SELECT 1 FROM positions WHERE series_key = ? LIMIT 1", (series_key,)).fetchone() is not None
+        if self._with_positions is None:
+            self._with_positions = {s for (s,) in self.conn.execute("SELECT DISTINCT series_key FROM positions")}
+        return series_key in self._with_positions
+
+    def bond_share(self, series: str) -> float:
+        """The long share of a fund's own positions that are bonds."""
+        if series not in self._bond:
+            self._bond[series] = sum(float(p["pct"]) for p in self.positions(series)
+                                     if p["pct"] is not None and p["pct"] > 0
+                                     and asset_type(p["asset_cat"], p["issuer_cat"], p["deriv_cat"]) == "bond")
+        return self._bond[series]
+
+    def leaf(self, series: str) -> list[tuple[float, dict]] | None:
+        """The rows of an underlying fund that holds no fund we look through, at its own weights (see _expand)."""
+        hit = self._leaf.get(series)
+        if hit is not None:
+            self._leaf.move_to_end(series)
+        return hit
+
+    def keep_leaf(self, series: str, rows: list[tuple[float, dict]]) -> None:
+        self._leaf[series] = rows
+        self._leaf_rows += len(rows)
+        while self._leaf_rows > LEAF_CACHE_ROWS and len(self._leaf) > 1:
+            self._leaf_rows -= len(self._leaf.popitem(last=False)[1])
 
     def child_of(self, pos: dict, current: str) -> str | None:
         """The series a `fund` position stands for: by LEI, else CUSIP/ISIN -> ticker -> series, else the position's own ticker."""
@@ -199,9 +251,16 @@ def _has(text: str | None, banned: set[str]) -> bool:
 
 def _strip(text: str | None, banned: set[str]) -> str | None:
     for b in sorted(banned, key=len, reverse=True):  # an ISIN before the CUSIP inside it, or a fragment like "US5" is left
+        if text and text.isascii() and b.isascii() and b not in text.upper():
+            continue                                 # nothing to take out (the same test re.I makes, for ASCII text)
         text = re.sub(re.escape(b), "", text or "", flags=re.I)
     text = " ".join((text or "").split())
     return text or None
+
+
+def _scrub(ctx: _Ctx, text: str | None) -> str | None:
+    """Text with any real CUSIP or ISIN, and any token shaped like one, taken out (idcheck.Banned.scrub)."""
+    return ctx.banned.scrub(text)
 
 
 def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
@@ -209,14 +268,14 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     k = _key(ctx, pos)
     sec = ctx.security(k) or {}  # looked up under the original key, before any rewrite below
     banned = _banned(pos)
-    if _has(k, banned) or (k.startswith("U:") and k == f"U:{pos['isin'] or pos['cusip']}"):
+    if _has(k, banned) or (k.startswith("U:") and k == f"U:{pos['isin'] or pos['cusip']}") or ctx.banned.flags(k):
         k = f"U:{pos['series_key']}:{pos['n']}"
     c = sec.get("country") or pos["country"] or None
     t = sec.get("ticker") or pos["m_ticker"] or pos["ticker"] or None
     sector = sec.get("sector")
     row = {"k": k, "a": a, "w": weight, "via": via, "c": c,
-           "n": _strip(sec.get("name") or pos["name"] or pos["title"], banned),
-           "t": None if _has(t, banned) else t,
+           "n": _scrub(ctx, _strip(sec.get("name") or pos["name"] or pos["title"], banned)),
+           "t": None if _has(t, banned) or ctx.banned.flags(t) else t,
            "sec": sector if sector in classify.SECTORS else None, "sz": sec.get("size") or None,
            "ss": (sec["size"] + sec["style"]) if sec.get("size") and sec.get("style") else None,
            "bt": None}
@@ -226,21 +285,47 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     return row
 
 
-def _expand(ctx: _Ctx, series: str, weight: float, depth: int, visited: frozenset, via: str | None, rows: list, fof: dict, banned: set) -> None:
+def _looks_through(ctx: _Ctx, pos: dict, series: str) -> str | None:
+    """The fund series a position stands for, or None.
+
+    A position is a fund when its codes say so (EC + RF), or when it is coded as equity or other but its LEI or ticker
+    is a fund series we hold other than this one: the bulk N-PORT set codes the funds a fund of funds holds that way."""
+    if asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"]) in ("fund", "stock", "other"):
+        return ctx.child_of(pos, series)
+    return None
+
+
+def _expand(ctx: _Ctx, series: str, weight: float, depth: int, visited: frozenset, via: str | None, rows: list, fof: dict) -> None:
+    """Append the rows of `series` at `weight`, looking through the funds it holds (MAX_DEPTH levels, no cycles).
+
+    An underlying fund that holds no fund we look through gives the same rows wherever it sits, apart from weight
+    and `via`; its rows are kept (ctx.leaf) for the next fund of funds that holds it."""
+    if depth:
+        leaf = ctx.leaf(series)
+        if leaf is not None:
+            rows.extend({**r, "w": pw * weight, "via": via} for pw, r in leaf)
+            return
+    unit: list | None = [] if 0 < depth < MAX_DEPTH else None
     for pos in ctx.positions(series):
-        w = float(pos["pct"]) if pos["pct"] is not None else None
-        if w is None:
+        pw = float(pos["pct"]) if pos["pct"] is not None else None
+        if pw is None:
             continue
-        w *= weight
-        banned |= _banned(pos)
-        if asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"]) == "fund" and depth < MAX_DEPTH:
-            child = ctx.child_of(pos, series)
-            if child and child not in visited:
-                if depth == 0:
-                    fof[child] = fof.get(child, 0.0) + w
-                _expand(ctx, child, w, depth + 1, visited | {child}, via or child, rows, fof, banned)
-                continue
-        rows.append(_row(ctx, pos, w, via))
+        w = pw * weight
+        if depth < MAX_DEPTH:
+            child = _looks_through(ctx, pos, series)
+            if child:
+                unit = None
+                if child not in visited:
+                    if depth == 0:
+                        fof[child] = fof.get(child, 0.0) + w
+                    _expand(ctx, child, w, depth + 1, visited | {child}, via or child, rows, fof)
+                    continue
+        row = _row(ctx, pos, w, via)
+        rows.append(row)
+        if unit is not None:
+            unit.append((pw, row))
+    if unit is not None:
+        ctx.keep_leaf(series, [(pw, {**r, "w": None, "via": None}) for pw, r in unit])
 
 
 def _zero(keys) -> dict:
@@ -292,8 +377,7 @@ MIN_BOND_SHARE = 0.02      # below this the fund holds no real bond part to give
 
 def _bond_share(ctx: _Ctx, series: str) -> float:
     """The long share of a fund's own positions that are bonds."""
-    return sum(float(p["pct"]) for p in ctx.positions(series)
-               if p["pct"] is not None and p["pct"] > 0 and asset_type(p["asset_cat"], p["issuer_cat"], p["deriv_cat"]) == "bond")
+    return ctx.bond_share(series)
 
 
 def _bond_part_dur(ctx: _Ctx, series: str) -> float | None:
@@ -341,11 +425,12 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         raise KeyError(series_key)
     rows: list[dict] = []
     fof: dict[str, float] = {}
-    banned: set[str] = set()
     if fresh:
-        rows.extend(_row(ctx, p, p["pct"], None) for p in fresh_layer.to_positions(fresh["ti"], conn, ctx))
+        for p in fresh_layer.to_positions(fresh["ti"], conn, ctx):
+            p["series_key"] = p["series_key"] or series_key       # a rewritten key reads U:{this fund}:{n}
+            rows.append(_row(ctx, p, p["pct"], None))
     else:
-        _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof, banned)
+        _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof)
 
     rem = 1.0 - sum(r["w"] for r in rows)
     x = _exposures(rows, rem)
@@ -386,6 +471,7 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         head = {"n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
                 "url": fund["url"], "na": fund["net_assets"]}
         alt = None
+    head["n"] = _scrub(ctx, head["n"])
     doc = {
         "s": series_key, **head,
         "cov": _r(1 - x["alloc"]["long"][NC] / total_long) if total_long else None,
@@ -394,16 +480,19 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         "x": x, "pos": pos, "other": _r(other), "alt": alt,
     }
     # last line of defence: never publish a CUSIP or ISIN. Only text fields are scanned, so digits
-    # inside a url or net assets cannot falsely match an all-numeric CUSIP.
+    # inside a url or net assets cannot falsely match an all-numeric CUSIP. Everything was scrubbed above,
+    # so this fires only if the scrub missed something.
     texts = [doc["n"]] + [v for r in doc["fof"] + doc["pos"] for v in r.values() if isinstance(v, str)]
-    if any(b in (t or "").upper() for t in texts for b in banned):
+    if any(ctx.banned.flags(t) for t in texts):
         raise ValueError(f"{series_key}: document still carries a CUSIP or ISIN")
     return doc
 
 
-def all_funds(conn, today: date | None = None) -> Iterator[tuple[str, dict]]:
-    """Every fund's document, by series key. One bad fund is logged and skipped."""
-    ctx = _Ctx(conn)
+def all_funds(conn, today: date | None = None, banned: idcheck.Banned | None = None) -> Iterator[tuple[str, dict]]:
+    """Every fund's document, by series key. One bad fund is logged and skipped.
+
+    `banned` is the publish guard's identifier set, when the caller already built it (it is the same scan)."""
+    ctx = _Ctx(conn, banned)
     fresh_only = [r[0] for r in conn.execute(
         "SELECT series_key FROM fresh WHERE accepted = 1 AND series_key IN (SELECT series_key FROM tickers WHERE kind = 'etf')")]
     for key in sorted(set(ctx.funds) | set(fresh_only)):
