@@ -207,16 +207,17 @@ def test_refresh_writes_fees_only_when_absent(db, monkeypatch):
             "expense_ratio_as_of": "2026-07-27", "expense_ratio_filing_url": "https://sec/f/"}
     stub(monkeypatch, {"AAA": file})
     refresh(db, today=TODAY)
-    row = db.execute("SELECT gross, net, filed, url, src FROM fees WHERE class_id = 'C_NEW'").fetchone()
-    assert row == (0.005, 0.0047, "2026-07-27", "https://sec/f/", "tickerinside")
-    db.execute("UPDATE fees SET net = 0.001, src = 'sec_rr' WHERE class_id = 'C_NEW'")
+    row = db.execute("SELECT gross, net, filed, url, src FROM fees WHERE class_id = 'C_AAA'").fetchone()
+    assert row == (0.005, 0.0047, "2026-07-27", "https://sec/f/", "tickerinside")   # the tickers table's class, not the file's
+    assert db.execute("SELECT 1 FROM fees WHERE class_id = 'C_NEW'").fetchone() is None
+    db.execute("UPDATE fees SET net = 0.001, src = 'sec_rr' WHERE class_id = 'C_AAA'")
     refresh(db, today=TODAY)
-    assert db.execute("SELECT net, src FROM fees WHERE class_id = 'C_NEW'").fetchone() == (0.001, "sec_rr")
-    # no class id in the file: the tickers table's class is used
-    file2 = {k: v for k, v in file.items() if k != "identifiers"}
-    stub(monkeypatch, {"AAA": file2})
+    assert db.execute("SELECT net, src FROM fees WHERE class_id = 'C_AAA'").fetchone() == (0.001, "sec_rr")
+    # a ticker with no class in the tickers table falls back to the file's
+    add_etf(db, "BBB", "S_B")
+    stub(monkeypatch, {"AAA": file, "BBB": file})
     refresh(db, today=TODAY)
-    assert db.execute("SELECT src FROM fees WHERE class_id = 'C_AAA'").fetchone() == ("tickerinside",)
+    assert db.execute("SELECT src FROM fees WHERE class_id = 'C_NEW'").fetchone() == ("tickerinside",)
 
 
 # ---- build_fund ----
@@ -232,7 +233,7 @@ def arty_db(db, with_sec=True):
 
 def test_build_fund_prefers_fresh_and_keeps_alt(db):
     arty_db(db)
-    doc = build_fund(db, "S_ARTY")
+    doc = build_fund(db, "S_ARTY", today=TODAY)
     assert doc["src"] == "tickerinside" and doc["alt"]["src"] == "sec_nport"
     assert doc["alt"] == {"asof": "2026-09-30", "src": "sec_nport", "url": "https://sec/S_ARTY"}
     assert doc["asof"] == "2026-12-17" and doc["filed"] == "2026-12-18" and doc["url"] == "https://tickerinside.com/etf/arty/"
@@ -244,10 +245,11 @@ def test_build_fund_prefers_fresh_and_keeps_alt(db):
 
 def test_build_fund_fresh_without_sec_fund(db):
     arty_db(db, with_sec=False)
-    doc = build_fund(db, "S_ARTY")
+    add_etf(db, "ARTY", "S_ARTY")
+    doc = build_fund(db, "S_ARTY", today=TODAY)
     assert doc["src"] == "tickerinside" and doc["alt"] is None and doc["na"] is None
     assert doc["n"] == "iShares Future AI & Tech ETF" and doc["x"]["alloc"]["long"]["cash"] == pytest.approx(0.0106, abs=1e-5)
-    assert [s for s, _ in all_funds(db)] == ["S_ARTY"]
+    assert [s for s, _ in all_funds(db, TODAY)] == ["S_ARTY"]
     with pytest.raises(KeyError):
         build_fund(db, "S_ARTY", use_fresh=False)
 
@@ -255,10 +257,103 @@ def test_build_fund_fresh_without_sec_fund(db):
 def test_unaccepted_fresh_is_ignored(db):
     arty_db(db)
     db.execute("UPDATE fresh SET accepted = 0")
-    assert build_fund(db, "S_ARTY")["src"] == "sec_nport"
+    assert build_fund(db, "S_ARTY", today=TODAY)["src"] == "sec_nport"
 
 
 def test_fresh_document_has_no_identifiers(db):
     arty_db(db)
-    text = json.dumps(build_fund(db, "S_ARTY"))
-    assert "BBG" not in text and "0001100663" not in text
+    text = json.dumps(build_fund(db, "S_ARTY", today=TODAY))
+    ids = load("tickerinside_arty.json")["identifiers"]
+    for k, v in ids.items():
+        if isinstance(v, str) and k not in ("series_id", "asset_type", "exchange"):
+            assert v not in text, k
+
+
+# ---- fix round 1 ----
+
+def test_stale_or_not_newer_accepted_file_never_overrides_sec(db):
+    arty_db(db)
+    assert build_fund(db, "S_ARTY", today=TODAY)["src"] == "tickerinside"
+    assert build_fund(db, "S_ARTY", today=date(2026, 12, 27))["src"] == "tickerinside"  # exactly 10 days
+    # 20 days old
+    assert build_fund(db, "S_ARTY", today=date(2027, 1, 6))["src"] == "sec_nport"
+    # SEC report newer than the file
+    db.execute("UPDATE funds SET report_date = '2026-12-17'")
+    assert build_fund(db, "S_ARTY", today=TODAY)["src"] == "sec_nport"
+    db.execute("UPDATE funds SET report_date = '2026-12-31'")
+    assert build_fund(db, "S_ARTY", today=TODAY)["src"] == "sec_nport"
+
+
+def test_transient_error_keeps_accepted_row_and_404_clears_it(db, monkeypatch):
+    add_etf(db, "AAA", "S_ARTY")
+    accept_fresh(db, "S_ARTY", load("tickerinside_arty.json"))
+    stub(monkeypatch, {"AAA": 503})
+    refresh(db, today=date(2026, 12, 20))
+    assert db.execute("SELECT accepted, reason, checked, payload IS NOT NULL FROM fresh").fetchone() == (1, "fetch failed: 503", "2026-12-20", 1)
+    stub(monkeypatch, {"AAA": 404})
+    refresh(db, today=date(2026, 12, 21))
+    assert db.execute("SELECT accepted, reason, payload FROM fresh").fetchone() == (0, "404", None)
+
+
+def test_status_none_is_plain_fetch_failed(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+
+    def boom(url, **kw):
+        raise net.FetchError(None, url)
+    monkeypatch.setattr(net, "get_json", boom)
+    refresh(db, today=TODAY)
+    assert db.execute("SELECT reason, accepted FROM fresh").fetchone() == ("fetch failed", 0)
+
+
+def test_all_funds_skips_untracked_fresh_series(db):
+    arty_db(db, with_sec=False)
+    assert list(all_funds(db, TODAY)) == []
+    add_etf(db, "ARTY", "S_ARTY", kind="mf")
+    assert list(all_funds(db, TODAY)) == []
+    db.execute("UPDATE tickers SET kind = 'etf'")
+    assert [s for s, _ in all_funds(db, TODAY)] == ["S_ARTY"]
+
+
+def test_big_unlisted_remainder_is_partial(db):
+    arty_db(db, with_sec=False)
+    assert build_fund(db, "S_ARTY", today=TODAY)["partial"] is False
+    f = ti(weights=[0.1, 0.2], name="Direxion 3X Bull")
+    f["holdings_as_of"] = "2026-12-17"
+    accept_fresh(db, "S_LEV", f)
+    assert build_fund(db, "S_LEV", today=TODAY)["partial"] is True
+
+
+def test_refresh_rejects_when_the_sec_build_fails(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+    add_fund(db, "S_A")
+    add_sec_position(db, "S_A", 1, "Foo", 0.5)
+    db.execute("UPDATE positions SET pct = 'oops'")
+    stub(monkeypatch, {"AAA": ti()})
+    assert refresh(db, today=TODAY) == {"fetched": 1, "accepted": 0}
+    assert db.execute("SELECT accepted, reason FROM fresh").fetchone()[1].startswith("sec build failed")
+
+
+def test_refresh_goes_never_checked_then_oldest_first(db, monkeypatch):
+    for t, s in (("AAA", "S_A"), ("BBB", "S_B"), ("CCC", "S_C")):
+        add_etf(db, t, s)
+    db.execute("INSERT INTO fresh(series_key, checked, accepted, reason) VALUES ('S_A', '2026-12-18', 0, 'x')")
+    db.execute("INSERT INTO fresh(series_key, checked, accepted, reason) VALUES ('S_B', '2026-12-10', 0, 'x')")
+    calls = stub(monkeypatch, {"AAA": ti(), "BBB": ti(), "CCC": ti()})
+    refresh(db, today=TODAY)
+    assert [c.rsplit("/", 1)[1] for c in calls] == ["ccc.json", "bbb.json", "aaa.json"]
+
+
+def test_leveraged_name_match_ignores_ultra_short():
+    f = ti(weights=[0.3, 0.3])
+    assert check({**f, "name": "PIMCO Ultra-Short Bond ETF"}, None, TODAY)[0] is False
+    assert check({**f, "name": "Ultra Short Income"}, None, TODAY)[0] is False
+    assert check({**f, "name": "ProShares Ultra QQQ"}, None, TODAY)[0] is True
+    assert check({**f, "name": "Fund 2x Daily"}, None, TODAY)[0] is True
+
+
+def test_payload_keeps_only_series_and_class_ids(db, monkeypatch):
+    add_etf(db, "AAA", "S_ARTY")
+    stub(monkeypatch, {"AAA": load("tickerinside_arty.json")})
+    refresh(db, today=TODAY)
+    ids = json.loads(db.execute("SELECT payload FROM fresh").fetchone()[0])["identifiers"]
+    assert set(ids) == {"series_id", "class_id"}

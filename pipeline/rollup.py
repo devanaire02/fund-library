@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import date
 from typing import Iterator
 
 from pipeline import classify, identify
@@ -24,6 +25,7 @@ MAX_DEPTH = 3
 FOLD_BELOW = 0.0001
 PARTIAL_DERIVATIVES = 0.05
 PARTIAL_CASH = 0.25
+PARTIAL_FRESH_CASH = 0.10
 ALLOC_KEYS = ("cash", "us_stock", "intl_stock", "bond", "other", "not_classified")
 REGIONS = ("north_america", "latin_america", "united_kingdom", "europe_developed", "europe_emerging",
            "africa_middle_east", "japan", "australasia", "asia_developed", "asia_emerging")
@@ -297,7 +299,7 @@ def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
     return out
 
 
-def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool = True) -> dict:
+def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool = True, today: date | None = None) -> dict:
     """The `h/` document for one fund series.
 
     When the series has an accepted TickerInside file (and `use_fresh`), its direct positions come from
@@ -306,13 +308,16 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
     ctx = _ctx or _Ctx(conn)
     fund = ctx.funds.get(series_key)
     fresh = ctx.fresh(series_key) if use_fresh else None
+    if fresh:
+        from pipeline import fresh as fresh_layer  # not at the top: fresh imports this module
+        if not fresh_layer.usable(fresh["ti"], fund, today or date.today()):
+            fresh = None  # a stale file, or one no newer than the SEC filing, never overrides it
     if fund is None and fresh is None:
         raise KeyError(series_key)
     rows: list[dict] = []
     fof: dict[str, float] = {}
     banned: set[str] = set()
     if fresh:
-        from pipeline import fresh as fresh_layer  # not at the top: fresh imports this module
         rows.extend(_row(ctx, p, p["pct"], None) for p in fresh_layer.to_positions(fresh["ti"], conn, ctx))
     else:
         _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof, banned)
@@ -345,6 +350,8 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
     total_long = sum(x["alloc"]["long"].values())
     deriv = [abs(r["w"]) for r in rows if r["a"] == "derivative"]
     partial = sum(deriv) >= PARTIAL_DERIVATIVES or (rem >= PARTIAL_CASH and bool(deriv))
+    if fresh and abs(rem) > PARTIAL_FRESH_CASH:  # stock lines only: a big unlisted remainder is not really cash
+        partial = True
     if fresh:
         ti = fresh["ti"]
         head = {"n": (fund or {}).get("name") or ti.get("name"), "asof": ti.get("holdings_as_of"), "filed": ti.get("as_of"),
@@ -369,13 +376,14 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
     return doc
 
 
-def all_funds(conn) -> Iterator[tuple[str, dict]]:
+def all_funds(conn, today: date | None = None) -> Iterator[tuple[str, dict]]:
     """Every fund's document, by series key. One bad fund is logged and skipped."""
     ctx = _Ctx(conn)
-    fresh_only = [r[0] for r in conn.execute("SELECT series_key FROM fresh WHERE accepted = 1")]
+    fresh_only = [r[0] for r in conn.execute(
+        "SELECT series_key FROM fresh WHERE accepted = 1 AND series_key IN (SELECT series_key FROM tickers WHERE kind = 'etf')")]
     for key in sorted(set(ctx.funds) | set(fresh_only)):
         try:
-            doc = build_fund(conn, key, ctx)
+            doc = build_fund(conn, key, ctx, today=today)
         except Exception:
             log.exception("rollup failed for %s; skipped", key)
             continue
