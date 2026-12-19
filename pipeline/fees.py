@@ -97,6 +97,9 @@ def _date_text(v: str | None) -> str | None:
     return None
 
 
+INSTANCE_BASE_AXES = ('ClassAxis', 'LegalEntityAxis', 'DocumentInformationDocumentAxis')
+
+
 def _is_waiver_end(tag: str) -> bool:
     return "Terminat" in tag and ("Waiver" in tag or "Reimburse" in tag)
 
@@ -107,7 +110,8 @@ def _finish(vals: dict) -> dict:
     if deferred is None:
         deferred = vals.get("deferred_alt")
     waiver = vals.get("waiver")
-    waiver = -waiver if waiver is not None else None  # filers file waivers negative: flip, so a recoupment (filed positive) is stored negative
+    waiver = -waiver + 0.0 if waiver is not None else None  # (+ 0.0 turns -0.0 into 0.0)
+    # filers file waivers negative: flip, so a recoupment (filed positive) is stored negative
     gross, net_ = vals.get("gross"), vals.get("net")
     # A waiver filed with no net: net stays None (no derived net); net = gross only when no waiver was filed.
     if net_ is None and gross is not None and not waiver:
@@ -115,6 +119,25 @@ def _finish(vals: dict) -> dict:
     return {"gross": gross, "net": net_, "waiver": waiver, "waiver_end": vals.get("waiver_end"), "b12": vals.get("b12"),
             "aff": vals.get("aff"), "front_load": vals.get("front_load"), "deferred_load": deferred,
             "turnover": vals.get("turnover"), "ex10": vals.get("ex10")}
+
+
+_BASE_DIMS = ("Class=", "LegalEntity=", "DocumentInformationDocument=")
+
+
+def _extra_dims(otherdims: str) -> list[str]:
+    """Dimensions beyond class / series / document: a fact carrying any is a more specific (not the headline) fact."""
+    return [p for p in (otherdims or "").split(";") if p and not p.startswith(_BASE_DIMS)]
+
+
+def _pick(cands: list[tuple]):
+    """One value from duplicate facts, whatever their order: no extra dimensions, then latest ddate, then lowest (document, value).
+
+    Candidates are (has_extra_dims, ddate, document, value).
+    """
+    ordered = sorted(cands, key=lambda c: (c[2], c[3]))
+    ordered.sort(key=lambda c: c[1], reverse=True)
+    ordered.sort(key=lambda c: c[0])
+    return ordered[0][3]
 
 
 def parse_rr(folder: Path) -> tuple[list[dict], list[dict], dict[str, str]]:
@@ -130,21 +153,20 @@ def parse_rr(folder: Path) -> tuple[list[dict], list[dict], dict[str, str]]:
     ret_tags = [RETURN_TAG, *RR_RETURN_TAGS]
     tags = [*FEE_TAGS, *ret_tags]
     marks = ", ".join("?" for _ in tags)
-    num = _read_tsv(folder / "num.tsv", ["adsh", "tag", "ddate", "qtrs", "series", "class", "measure", "otherdims", "value"],
+    num = _read_tsv(folder / "num.tsv", ["adsh", "tag", "ddate", "qtrs", "series", "class", "measure", "otherdims", "document", "value"],
                     f"tag IN ({marks})", tuple(tags))
-    for adsh, tag, ddate, qtrs, series, cls, measure, od, value in num:
+    for adsh, tag, ddate, qtrs, series, cls, measure, od, document, value in num:
         if cls:
             series_classes.setdefault((adsh, series), set()).add(cls)
 
-    def rank(adsh, ddate):
-        return ((subs.get(adsh) or (None, None, ""))[2] or "", ddate or "", adsh)
+    def filed_of(adsh):
+        return subs[adsh][2] or ""
 
-    fee_vals: dict[tuple, dict] = {}   # (adsh-independent) class -> field -> (rank, value)
-    series_of: dict[str, str] = {}
-    adsh_of: dict[str, tuple] = {}     # class -> rank-winning adsh among its fee facts
-    ret_vals: dict[tuple, dict] = {}   # (class, years, kind) -> (rank, value)
-
-    for adsh, tag, ddate, qtrs, series, cls, measure, od, value in num:
+    # Facts grouped by (class, filing). One filing supplies a whole row: fields never mix across filings.
+    fee_facts: dict[tuple, dict] = {}   # (class, adsh) -> field -> [candidates]
+    ret_facts: dict[tuple, dict] = {}   # (class, adsh) -> (years, kind) -> [candidates]
+    series_of: dict[tuple, str] = {}
+    for adsh, tag, ddate, qtrs, series, cls, measure, od, document, value in num:
         if adsh not in subs:
             continue
         measure, od = measure or "", od or ""
@@ -152,16 +174,11 @@ def parse_rr(folder: Path) -> tuple[list[dict], list[dict], dict[str, str]]:
         if v is None:
             continue
         targets = [cls] if cls else sorted(series_classes.get((adsh, series), ()))
+        cand = (bool(_extra_dims(od)), ddate or "", document or "", v)
         if tag in FEE_TAGS:
             for c in targets:
-                cur = fee_vals.setdefault(c, {})
-                field = FEE_TAGS[tag]
-                r = rank(adsh, ddate)
-                if field not in cur or r > cur[field][0]:
-                    cur[field] = (r, v)
-                if c not in series_of or r > adsh_of[c][0]:
-                    series_of[c] = series
-                    adsh_of[c] = (r, adsh)
+                fee_facts.setdefault((c, adsh), {}).setdefault(FEE_TAGS[tag], []).append(cand)
+                series_of[(c, adsh)] = series
         elif cls:
             if tag == RETURN_TAG:
                 years = QTRS_TO_YEARS.get(int(qtrs)) if str(qtrs).isdigit() else None
@@ -176,43 +193,45 @@ def parse_rr(folder: Path) -> tuple[list[dict], list[dict], dict[str, str]]:
                 continue  # sales-inclusive, market price, indexes
             else:
                 kind = "before_tax"
-            key = (cls, years, kind)
-            r = rank(adsh, ddate)
-            if key not in ret_vals or r > ret_vals[key][0]:
-                ret_vals[key] = (r, v)
+            ret_facts.setdefault((cls, adsh), {}).setdefault((years, kind), []).append(cand)
 
-    # waiver end dates (free-text facts)
-    ends: dict[str, tuple] = {}
-    for adsh, tag, ddate, series, cls, value in _read_tsv(folder / "txt.tsv", ["adsh", "tag", "ddate", "series", "class", "value"]):
+    # waiver end dates (free-text facts), per (class, filing)
+    ends: dict[tuple, list] = {}
+    for adsh, tag, ddate, series, cls, document, value in _read_tsv(
+            folder / "txt.tsv", ["adsh", "tag", "ddate", "series", "class", "document", "value"]):
         if not _is_waiver_end(tag or "") or adsh not in subs:
             continue
         d = _date_text(value)
-        for c in ([cls] if cls else sorted(series_classes.get((adsh, series), ()))):
-            r = rank(adsh, ddate)
-            if d and (c not in ends or r > ends[c][0]):
-                ends[c] = (r, d)
+        if d:
+            for c in ([cls] if cls else sorted(series_classes.get((adsh, series), ()))):
+                ends.setdefault((c, adsh), []).append((False, ddate or "", document or "", d))
 
+    # Fee winner per class: the newest filing (tie: larger adsh) that carries ExpensesOverAssets.
+    fee_win: dict[str, str] = {}
+    for (c, adsh), fields in fee_facts.items():
+        if "gross" in fields and (c not in fee_win or (filed_of(adsh), adsh) > (filed_of(fee_win[c]), fee_win[c])):
+            fee_win[c] = adsh
     fee_rows = []
-    for c, fields in sorted(fee_vals.items()):
-        vals = {k: v for k, (_, v) in fields.items()}
-        if c in ends:
-            vals["waiver_end"] = ends[c][1]
+    for c, adsh in sorted(fee_win.items()):
+        vals = {k: _pick(v) for k, v in fee_facts[(c, adsh)].items()}
+        if (c, adsh) in ends:
+            vals["waiver_end"] = _pick(ends[(c, adsh)])
         row = _finish(vals)
-        adsh = adsh_of[c][1]
-        cik = subs[adsh][1]
-        row.update({"class_id": c, "series_id": series_of[c] or None,
-                    "filed": _iso(subs[adsh][2]),
-                    "url": ARCHIVE.format(cik=int(cik), acc=adsh.replace("-", ""))})
+        row.update({"class_id": c, "series_id": series_of[(c, adsh)] or None, "filed": _iso(filed_of(adsh)),
+                    "url": ARCHIVE.format(cik=int(subs[adsh][1]), acc=adsh.replace("-", ""))})
         fee_rows.append(row)
 
+    # Returns: the newest filing that carries any return fact supplies all of that class's rows.
+    ret_win: dict[str, str] = {}
+    for (c, adsh) in ret_facts:
+        if c not in ret_win or (filed_of(adsh), adsh) > (filed_of(ret_win[c]), ret_win[c]):
+            ret_win[c] = adsh
     ret_rows = []
-    for (c, years) in sorted({(c, y) for c, y, _ in ret_vals}):
-        b, a = ret_vals.get((c, years, "before_tax")), ret_vals.get((c, years, "after_dist"))
-        if b is None and a is None:
-            continue
-        filed = max(x[0][0] for x in (b, a) if x)
-        ret_rows.append({"class_id": c, "years": years, "before_tax": b[1] if b else None,
-                         "after_dist": a[1] if a else None, "filed": _iso(filed)})
+    for c, adsh in sorted(ret_win.items()):
+        got = {k: _pick(v) for k, v in ret_facts[(c, adsh)].items()}
+        for years in sorted({y for y, _ in got}):
+            ret_rows.append({"class_id": c, "years": years, "before_tax": got.get((years, "before_tax")),
+                             "after_dist": got.get((years, "after_dist")), "filed": _iso(filed_of(adsh))})
     return fee_rows, ret_rows, names
 
 
@@ -231,19 +250,22 @@ def instance_fee_facts(instance_xml: bytes) -> list[dict]:
         if _local(c.tag)[1] != "context":
             continue
         series = cls = None
+        extra = False
         for m in c.iter():
             if _local(m.tag)[1] != "explicitMember":
                 continue
+            if m.get("dimension", "").split(":")[-1] not in INSTANCE_BASE_AXES:
+                extra = True
             s, k = re.search(r"(?<![A-Za-z0-9])S\d{9}", m.text or ""), re.search(r"(?<![A-Za-z0-9])C\d{9}", m.text or "")
             series = series or (s.group(0) if s else None)
             cls = cls or (k.group(0) if k else None)
-        ctx[c.get("id")] = (series, cls)
+        ctx[c.get("id")] = (series, cls, extra)
     per: dict[tuple, dict] = {}
     for el in root:
         ns, name = _local(el.tag)
         if "/oef" not in ns:
             continue
-        series, cls = ctx.get(el.get("contextRef"), (None, None))
+        series, cls, extra = ctx.get(el.get("contextRef"), (None, None, False))
         if name in FEE_TAGS:
             v = _num(el.text)
             field = FEE_TAGS[name]
@@ -253,16 +275,17 @@ def instance_fee_facts(instance_xml: bytes) -> list[dict]:
             continue
         if v is None:
             continue
-        per.setdefault((series, cls), {})[field] = v
+        per.setdefault((series, cls), {}).setdefault(field, []).append((extra, "", "", v))
     classes: dict[str, str | None] = {}
     for (series, cls) in per:
         if cls:
             classes[cls] = series
     rows = []
     for cls, series in sorted(classes.items()):
-        vals = dict(per.get((None, None), {}))
-        vals.update(per.get((series, None), {}))
-        vals.update(per.get((series, cls), {}))
+        merged = {}
+        for key in ((None, None), (series, None), (series, cls)):
+            merged.update(per.get(key, {}))
+        vals = {k: _pick(v) for k, v in merged.items()}
         # classes sharing no series on the context still pick up series-less (document-level) facts
         row = _finish(vals)
         row.update({"class_id": cls, "series_id": series, "filed": None, "url": None})
@@ -294,8 +317,7 @@ def _upsert_fees(conn, rows: list[dict], src: str, replace_existing: bool = True
            f"WHERE COALESCE(fees.src, '') != 'override' AND COALESCE(excluded.filed, '') >= COALESCE(fees.filed, '')")
     n = 0
     for r in rows:
-        conn.execute(sql, [r["class_id"], *[r.get(c) for c in FEE_FIELDS], None, r.get("filed"), r.get("url"), src])
-        n += 1
+        n += max(conn.execute(sql, [r["class_id"], *[r.get(c) for c in FEE_FIELDS], None, r.get("filed"), r.get("url"), src]).rowcount, 0)
     return n
 
 
@@ -387,7 +409,6 @@ def refresh_monthly(conn) -> dict:
     month = _month_after(last) if last else _months_back(today, FIRST_RUN_MONTHS)
     this = f"{today.year:04d}-{today.month:02d}"
     out = {"months": [], "skipped": [], "fees": 0, "returns": 0, "overrides": 0, "error": None}
-    newest = last
     while month <= this:
         url = f"{RR_BASE}{month}_rr1.zip"
         try:
@@ -418,7 +439,6 @@ def refresh_monthly(conn) -> dict:
                              [(n, c) for c, n in names.items()])
             store.set_meta(conn, "rr_loaded", month)
         out["months"].append(month)
-        newest = month
         month = _month_after(month)
     with store.transaction(conn):
         out["overrides"] = _apply_overrides(conn, _load_overrides())
@@ -426,10 +446,12 @@ def refresh_monthly(conn) -> dict:
 
 
 def refresh_daily(conn, day: date) -> int:
-    """Fill fees for share classes that have none, from the day's new 485BPOS / 497 filings (XBRL instances)."""
+    """Upsert fees from the day's new 485BPOS / 497 filings (XBRL instances) of CIKs that own a class with no fees row.
+
+    Every known class in those filings is written under the monthly rule (filed >= stored; override rows are protected).
+    Returns the number of rows written."""
     rows = [r for r in edgar.form_idx(day) if r["form"] in DAILY_FORMS]
-    missing_classes = {c for (c,) in conn.execute(
-        "SELECT t.class_id FROM tickers t LEFT JOIN fees f ON f.class_id = t.class_id WHERE f.class_id IS NULL AND t.class_id IS NOT NULL")}
+    known = {c for (c,) in conn.execute("SELECT class_id FROM tickers WHERE class_id IS NOT NULL")}
     ciks = {str(int(c)) for (c,) in conn.execute(
         "SELECT DISTINCT t.cik FROM tickers t LEFT JOIN fees f ON f.class_id = t.class_id WHERE f.class_id IS NULL AND t.cik IS NOT NULL")}
     wanted = [r for r in rows if str(int(r["cik"])) in ciks][:DAILY_CAP]
@@ -449,12 +471,11 @@ def refresh_daily(conn, day: date) -> int:
         except (net.FetchError, ET.ParseError, KeyError, TypeError, ValueError) as e:
             log.warning("filing skipped %s: %s", folder, e)
             continue
-        new = [f for f in facts if f["class_id"] in missing_classes and (f["gross"] is not None or f["net"] is not None)]
+        new = [f for f in facts if f["class_id"] in known and (f["gross"] is not None or f["net"] is not None)]
         for f in new:
             f["filed"] = f"{r['date'][:4]}-{r['date'][4:6]}-{r['date'][6:8]}"
             f["url"] = folder
         if new:
             with store.transaction(conn):
                 written += _upsert_fees(conn, new, "sec_xbrl")
-            missing_classes -= {f["class_id"] for f in new}
     return written

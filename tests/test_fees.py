@@ -101,6 +101,45 @@ def test_recoupment_waiver_is_stored_negative(tmp_path):
     assert (r["gross"], r["net"], r["waiver"]) == (.0148, .0150, -.0002)
 
 
+def test_fields_never_mix_across_filings(tmp_path):
+    num = [fact("ExpensesOverAssets", .0165, adsh="A1"), fact("NetExpensesOverAssets", .0091, adsh="A1"),
+           fact("FeeWaiverOrReimbursementOverAssets", -.0074, adsh="A1"), fact("ExpensesOverAssets", .0150, adsh="A2")]
+    r = only(parse_rr(write_rr(tmp_path, num=num, sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01", cik="222")]))[0])
+    assert (r["gross"], r["net"], r["waiver"]) == (.0150, .0150, None)
+    assert r["filed"] == "2026-04-01" and r["url"] == "https://www.sec.gov/Archives/edgar/data/222/A2/"
+
+
+def test_filing_without_gross_does_not_win(tmp_path):
+    num = [fact("ExpensesOverAssets", .0100, adsh="A1"), fact("PortfolioTurnoverRate", .5, adsh="A2")]
+    r = only(parse_rr(write_rr(tmp_path, num=num, sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01")]))[0])
+    assert (r["gross"], r["turnover"], r["filed"]) == (.0100, None, "2025-04-01")
+
+
+def test_returns_come_from_one_filing(tmp_path):
+    num = [fact("AvgAnnlRtrPct", .10, qtrs=4, adsh="A1"), fact("AvgAnnlRtrPct", .20, qtrs=20, adsh="A1"),
+           fact("AvgAnnlRtrPct", .30, qtrs=4, adsh="A2")]
+    rows = parse_rr(write_rr(tmp_path, num=num, sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01")]))[1]
+    assert [(r["years"], r["before_tax"]) for r in rows] == [(1, .30)]
+
+
+def test_duplicate_facts_pick_is_order_independent(tmp_path):
+    rows = [fact("ExpenseExampleYear01", 90.0, uom="USD", ddate="20250101"), fact("ExpenseExampleYear01", 70.0, uom="USD", ddate="20251231"),
+            fact("ExpenseExampleYear01", 50.0, uom="USD", ddate="20251231", document="Other"),
+            dict(fact("ExpenseExampleYear01", 10.0, uom="USD", ddate="20251231"), otherdims="Class=C1;Extra=Y;"),
+            fact("ExpensesOverAssets", .01)]
+    got = set()
+    for i, order in enumerate([rows, rows[::-1], rows[2:] + rows[:2]]):
+        (tmp_path / str(i)).mkdir()
+        got.add(parse_rr(write_rr(tmp_path / str(i), num=order))[0][0]["ex10"])
+    assert got == {70.0}  # headline facts only, latest ddate, then lowest document
+
+
+def test_negative_zero_waiver_is_zero(tmp_path):
+    num = [fact("ExpensesOverAssets", .01), fact("NetExpensesOverAssets", .01), fact("FeeWaiverOrReimbursementOverAssets", 0.0)]
+    r = only(parse_rr(write_rr(tmp_path, num=num))[0])
+    assert str(r["waiver"]) == "0.0"
+
+
 def test_newest_filing_wins(tmp_path):
     folder = write_rr(tmp_path, num=[fact("ExpensesOverAssets", .0060, adsh="A1"), fact("ExpensesOverAssets", .0058, adsh="A2")],
                       sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01")])
@@ -301,6 +340,16 @@ def test_monthly_server_error_stops_and_keeps_progress(tmp_path, monkeypatch, co
     assert store.get_meta(conn, "rr_loaded") == "2026-09" and out["error"]
 
 
+def test_monthly_corrupt_zip_stops_with_nothing_written(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-09")
+    stub(monkeypatch, {BASE + "2026-10_rr1.zip": b"not a zip at all"})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert out["error"] and out["months"] == []
+    assert store.get_meta(conn, "rr_loaded") == "2026-09"
+    assert conn.execute("SELECT COUNT(*) FROM fees").fetchone() == (0,) and conn.execute("SELECT COUNT(*) FROM returns").fetchone() == (0,)
+
+
 def test_monthly_overrides_applied_last(tmp_path, monkeypatch, conn):
     store.set_meta(conn, "rr_loaded", "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)])
@@ -382,18 +431,37 @@ def test_daily_skips_a_bad_filing_and_keeps_going(tmp_path, monkeypatch, fresh):
     assert c.execute("SELECT COUNT(*) FROM fees").fetchone() == (2,)
 
 
-def test_daily_does_not_overwrite_existing_fee_rows(tmp_path, monkeypatch, fresh):
-    c = fresh()
+def _daily_setup(monkeypatch, c, stored_filed):
     c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('FXAIX','S000006027','C000100045','222','mf','sec_mf')")
     c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('NEWX','S000006027','C000777777','222','mf','sec_mf')")
-    c.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C000100045', .0005, .0005, '2026-10-01', 'sec_rr')")
+    c.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C000100045', .0005, .0005, ?, 'sec_rr')", (stored_filed,))
     folder222 = "https://www.sec.gov/Archives/edgar/data/222/000000022226000002/"
     listing = json.dumps({"directory": {"item": [{"name": "x_htm.xml"}]}}).encode()
     stub(monkeypatch, {}, extra={"https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261218.idx": IDX.encode(),
                                  "https://www.sec.gov/Archives/edgar/data/111/000000011126000001/index.json": net.FetchError(404, "x"),
                                  folder222 + "index.json": listing, folder222 + "x_htm.xml": read(FIX / "fxaix_instance.xml")})
-    assert fees.refresh_daily(c, date(2026, 12, 18)) == 0  # the instance only carries a class that already has fees
+
+
+def test_daily_newer_filing_replaces_older_row(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    _daily_setup(monkeypatch, c, "2026-10-01")
+    assert fees.refresh_daily(c, date(2026, 12, 18)) == 1
+    assert c.execute("SELECT gross, src, filed FROM fees WHERE class_id='C000100045'").fetchone() == (0.00015, "sec_xbrl", "2026-12-18")
+
+
+def test_daily_older_filing_does_not_replace_newer_row(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    _daily_setup(monkeypatch, c, "2026-12-19")
+    assert fees.refresh_daily(c, date(2026, 12, 18)) == 0
     assert c.execute("SELECT gross, src FROM fees WHERE class_id='C000100045'").fetchone() == (.0005, "sec_rr")
+
+
+def test_daily_protects_override_rows(tmp_path, monkeypatch, fresh):
+    c = fresh()
+    _daily_setup(monkeypatch, c, "2026-10-01")
+    c.execute("UPDATE fees SET src='override', filed='2026-01-01'")
+    assert fees.refresh_daily(c, date(2026, 12, 18)) == 0
+    assert c.execute("SELECT src FROM fees WHERE class_id='C000100045'").fetchone() == ("override",)
 
 
 def test_daily_caps_at_200_filings(tmp_path, monkeypatch, fresh):
