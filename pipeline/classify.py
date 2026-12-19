@@ -30,7 +30,7 @@ from pipeline import identify, net, store
 DATA = Path(__file__).resolve().parent.parent / "data"
 
 SECTORS = ("technology", "communication", "healthcare", "financials", "real_estate", "energy", "utilities",
-           "consumer_defensive", "consumer_cyclical", "industrials", "basic_materials")
+           "consumer_defensive", "consumer_cyclical", "industrials", "materials")
 NOT_CLASSIFIED = "not_classified"
 
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"

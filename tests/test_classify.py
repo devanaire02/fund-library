@@ -9,7 +9,7 @@ from pipeline.classify import (assign, build_securities, gleif_refresh, region_f
 from tests.helpers import load, load_data
 
 SECTORS = {"technology", "communication", "healthcare", "financials", "real_estate", "energy", "utilities",
-           "consumer_defensive", "consumer_cyclical", "industrials", "basic_materials"}
+           "consumer_defensive", "consumer_cyclical", "industrials", "materials"}
 REGIONS = {"north_america", "latin_america", "united_kingdom", "europe_developed", "europe_emerging",
            "africa_middle_east", "japan", "australasia", "asia_developed", "asia_emerging", "not_classified"}
 
@@ -344,7 +344,7 @@ def test_sic_file_shape_and_brief_ranges():
                         "consumer_cyclical": (3710, 3716, 5500, 5999)}.items():
         assert all(sector_for_sic(f"{c:04d}") == want for c in codes), want
     assert sector_for_sic("3711") == "consumer_cyclical" and sector_for_sic(3674) == "technology"
-    assert sector_for_sic("1000") == "basic_materials" and sector_for_sic("3531") == "industrials"
+    assert sector_for_sic("1000") == "materials" and sector_for_sic("3531") == "industrials"
     assert sector_for_sic("not a code") is None
 
 
@@ -379,8 +379,8 @@ def test_regions_file():
 # ---- fix round 1 ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("code, want", [
-    ("1000", "basic_materials"), ("1040", "basic_materials"), ("1731", "industrials"), ("2800", "basic_materials"),
-    ("3310", "basic_materials"), ("3530", "industrials"), ("3720", "industrials"), ("3861", "technology"),
+    ("1000", "materials"), ("1040", "materials"), ("1731", "industrials"), ("2800", "materials"),
+    ("3310", "materials"), ("3530", "industrials"), ("3720", "industrials"), ("3861", "technology"),
     ("3944", "consumer_cyclical"), ("4011", "industrials"), ("4512", "industrials"), ("5211", "consumer_cyclical"),
     ("5311", "consumer_cyclical"), ("5331", "consumer_defensive"), ("5399", "consumer_defensive"),
     ("5812", "consumer_cyclical"), ("6311", "financials"), ("6770", "financials"), ("6900", "financials"),

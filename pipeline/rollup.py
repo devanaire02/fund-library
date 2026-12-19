@@ -163,6 +163,7 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
            "ss": (sec["size"] + sec["style"]) if sec.get("size") and sec.get("style") else None,
            "bt": None}
     if a == "bond":
+        # A bond with no issuer category (and not an ABS) is unknown, so it goes to bondmix not_classified, not corporate.
         row["bt"] = bond_type(pos["issuer_cat"], pos["asset_cat"]) if (pos["issuer_cat"] or (pos["asset_cat"] or "").upper().startswith("ABS")) else NC
     return row
 
