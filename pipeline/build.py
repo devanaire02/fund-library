@@ -162,7 +162,7 @@ def sources_doc(run: Run) -> dict:
             "tickerinside": {"ok": ok["tickerinside"], "accepted": accepted, "attribution": publish.ATTRIBUTION},
             "openfigi": put({"ok": ok["openfigi"]}, backlog=backlog),
             "gleif": {"ok": ok["gleif"]}, "wikidata": {"ok": ok["wikidata"]}, "tiingo": tiingo,
-            "sec_facts": put({"ok": ok["sec_facts"]}, month=get(conn, "style_month"))}
+            "sec_facts": put({"ok": ok["sec_facts"]}, month=get(conn, "style_month"), waiting=get(conn, "style_waiting") or None)}
 
 
 def step_publish(run: Run) -> bool:
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         def step(name, fn, *a, **kw):
             if name in wanted:
                 print(f"step {name}", flush=True)
-                run.guard(name, fn, *a, **kw)
+                return run.guard(name, fn, *a, **kw)
 
         step("tickers", tickers.refresh, conn)
         step("bulk", step_bulk, run, args.cold)
@@ -206,7 +206,9 @@ def main(argv: list[str] | None = None) -> int:
         if "classify" in wanted:
             print("step classify", flush=True)
             step_classify(run)
-        step("style", style.refresh, conn, today=today)
+        out = step("style", style.refresh, conn, today=today)
+        if "style" in wanted:      # a deferred month shows in the manifest; a run that did anything else clears it
+            store.set_meta(conn, "style_waiting", str(out["waiting"]) if isinstance(out, dict) and out.get("waiting") else "")
         step("fresh", fresh.refresh, conn, budget_s=1800, today=today)
         if "yields" in wanted:
             if key is None:

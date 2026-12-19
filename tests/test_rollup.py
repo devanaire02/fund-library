@@ -208,7 +208,7 @@ def test_fof_bond_stats_are_child_weighted(db):
     add_fund(db, "P")
     for lei, w, dur, ig in (("AAAA0000000000000001", 0.5, 6.0, 0.9), ("AAAA0000000000000002", 0.3, 4.0, 0.7), ("AAAA0000000000000003", 0.1, None, None)):
         add_fund(db, lei[-1], lei=lei, dur=dur, ig=ig)
-        add_position(db, lei[-1], name="x" + lei[-1], lei=AAPL_LEI, pct=1.0)
+        add_position(db, lei[-1], name="x" + lei[-1], asset_cat="DBT", issuer_cat="UST", pct=1.0)
         add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=w)
     bond = build_fund(db, "P")["x"]["bond"]
     assert bond["dur"] == pytest.approx((6 * 0.5 + 4 * 0.3) / 0.8) and bond["ig"] == pytest.approx((0.9 * 0.5 + 0.7 * 0.3) / 0.8)
@@ -381,3 +381,16 @@ def test_a_fund_with_one_percent_bonds_has_no_duration(db):
 def test_a_fund_with_no_bonds_and_no_duration_stays_none(db):
     _dv01_fund(db, "S", dur_whole_fund=None, stock=1.0, bond=0)
     assert build_fund(db, "S")["x"]["bond"]["dur"] is None
+
+
+def test_a_fund_of_funds_averages_its_childrens_bond_part_durations(db):
+    add_fund(db, "P")
+    # child A is all bonds (dur 6.0); child B is 60/40 with a filed 1.6, so its bonds run 4.0; child C has 1% bonds: skipped
+    for lei, dur, stock, bond in (("AAAA0000000000000001", 6.0, 0, 1.0), ("AAAA0000000000000002", 1.6, 0.6, 0.4),
+                                  ("AAAA0000000000000003", 0.05, 0.99, 0.01)):
+        add_fund(db, lei[-1], lei=lei, dur=dur)
+        if stock:
+            add_position(db, lei[-1], name="s" + lei[-1], lei=AAPL_LEI, country="US", pct=stock)
+        add_position(db, lei[-1], name="b" + lei[-1], asset_cat="DBT", issuer_cat="UST", pct=bond)
+        add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=0.3)
+    assert build_fund(db, "P")["x"]["bond"]["dur"] == pytest.approx((6.0 + 4.0) / 2)

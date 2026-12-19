@@ -252,3 +252,14 @@ def test_a_step_that_reports_its_own_failure_marks_its_source(monkeypatch, workd
 ])
 def test_a_clean_or_waiting_step_leaves_its_source_ok(monkeypatch, workdir, mod, name, result):
     assert all(_sources_after(monkeypatch, workdir, mod, name, result).values())
+
+
+def test_a_deferred_style_month_shows_in_the_manifest_and_clears(monkeypatch, workdir):
+    stub_network_steps(monkeypatch)
+    monkeypatch.setattr(style, "refresh", lambda *a, **k: {"ok": True, "waiting": "OpenFIGI still has 9 identifiers to map"})
+    assert build.main([]) == 0
+    src = manifest(workdir)["sources"]["sec_facts"]
+    assert src["ok"] is True and src["waiting"] == "OpenFIGI still has 9 identifiers to map"
+    monkeypatch.setattr(style, "refresh", lambda *a, **k: {"ok": True, "us_names": 3})
+    assert build.main([]) == 0
+    assert "waiting" not in manifest(workdir)["sources"]["sec_facts"]

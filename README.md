@@ -31,7 +31,7 @@ Inside `x.bond` of an `h/` document:
 - `dur` is the duration of the fund's bond holdings, in years (a 60/40 fund reports its bonds' duration, not a figure
   diluted by its stocks and cash). A fund that holds bonds directly: the filed duration (dv01 over the whole fund's net
   assets) divided by its long bond share, and `null` when bonds are under 2% of the fund. A fund of funds: the
-  weighted mean of its underlying funds' durations.
+  weighted mean of its underlying funds' bond-part durations (each worked out the same way; a child under 2% bonds is skipped).
 - `ig` is the investment-grade share of the fund's credit-spread sensitivity, 0 to 1 (investment-grade spread risk over
   investment-grade plus high-yield spread risk, as the fund filed it). A fund of funds takes the weighted mean of its
   underlying funds' values. It is not a share of holdings by value.
@@ -75,4 +75,4 @@ files in `data/` work the same way: each entry names its source and the date it 
 
 `python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt && .venv/bin/python -m pytest`
 
-Design: `docs/design.md`. Plan: `docs/plan.md`. Source check: `python -m pipeline.probe` (also the `probe` workflow).
+Source check: `python -m pipeline.probe` (also the `probe` workflow).
