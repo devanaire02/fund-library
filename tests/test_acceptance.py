@@ -1,0 +1,268 @@
+"""scripts/acceptance.py against a small fake site in tmp_path. No network."""
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location("acceptance", ROOT / "scripts" / "acceptance.py")
+acc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(acc)
+
+
+def _pos(n, tag="P", with_ss=True):
+    out = []
+    for i in range(n):
+        row = {"k": f"X:{tag}{i}", "n": f"Co {i}", "t": f"{tag}{i}"[:6], "a": "stock", "p": 0.01}
+        if with_ss:
+            row["ss"] = "LG"
+        out.append(row)
+    return out
+
+
+def make_site(root: Path, mutate=None) -> Path:
+    """A site where every row of the acceptance list passes."""
+    manifest = {"schema": 1, "version": "2026-12-20.1", "built": "2026-12-20T09:58:12Z",
+                "sources": {"sec_nport": {"ok": True}, "sec_rr": {"ok": True}, "tickerinside": {"ok": True},
+                            "openfigi": {"ok": True, "backlog": 0}, "gleif": {"ok": True}, "wikidata": {"ok": True},
+                            "tiingo": {"ok": True},
+                            "sec_facts": {"ok": True, "month": "2026-09"}},
+                "counts": {"tickers": 1, "funds": 1, "fees": 1, "securities": 1, "dropped": 0}}
+    tickers, fees, docs = {}, {}, {}
+    vti_series = "S000002848"
+    tickers["VTI"] = {"s": vti_series, "c": "C000007800", "k": "etf", "n": "Fund VTI"}
+    docs[vti_series] = {"s": vti_series, "src": "sec_nport", "partial": False, "fof": [], "pos": _pos(30, tag="V"),
+                        "x": {"ss": {"LG": 1.0, "not_classified": 0.0}}, "alt": None}
+    for i, (t, want) in enumerate(acc.SPEC.items()):
+        series = vti_series if want.get("same_as") else f"S9{i:08d}"
+        tickers[t] = {"s": series, "c": f"C9{i:08d}", "k": "etf", "n": f"Fund {t}"}
+        fee = {"g": want.get("gross", want.get("net")), "n": want.get("net"), "fl": want.get("fl"), "src": "sec_rr"}
+        if want.get("net") is not None or want.get("gross") is not None:
+            fees[tickers[t]["c"]] = fee
+        if series not in docs:
+            n = want.get("count") or 20
+            pos = _pos(n, tag=f"T{i}")
+            doc = {"s": series, "src": "sec_nport", "partial": bool(want.get("partial")), "fof": [], "pos": pos,
+                   "x": {"ss": {"LG": 1.0, "not_classified": 0.0}}, "alt": None}
+            if want.get("fof"):
+                doc["fof"] = [{"s": f"S8{j:08d}", "w": 0.25} for j in range(want["fof"])]
+                doc["pos"].append({"k": "X:AAPL", "n": "Apple Inc", "t": "AAPL", "a": "stock", "p": 0.02, "via": "S800000000"})
+            docs[series] = doc
+    state = {"manifest": manifest, "tickers": tickers, "fees": fees, "docs": docs}
+    if mutate:
+        mutate(state)
+    (root / "h").mkdir(parents=True, exist_ok=True)
+    (root / "manifest.json").write_text(json.dumps(state["manifest"]))
+    (root / "tickers.json").write_text(json.dumps(state["tickers"]))
+    (root / "fees.json").write_text(json.dumps(state["fees"]))
+    (root / "tax.json").write_text("{}")
+    for s, d in state["docs"].items():
+        (root / "h" / f"{s}.json").write_text(json.dumps(d))
+    return root
+
+
+def run(root, capsys):
+    code = acc.main(["--base", str(root)])
+    return code, capsys.readouterr().out
+
+
+def test_all_ok_site_exits_zero(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert not any(l.startswith("FAIL") for l in out.splitlines()) and "OK" in out
+
+
+def test_fee_outside_tolerance_fails(tmp_path, capsys):
+    def m(s):
+        s["fees"][s["tickers"]["AIS"]["c"]]["n"] = 0.0075 + 0.0001
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "AIS" in l for l in out.splitlines())
+
+
+def test_fee_inside_tolerance_ok(tmp_path, capsys):
+    def m(s):
+        s["fees"][s["tickers"]["AIS"]["c"]]["n"] = 0.0075 + 0.00004
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+
+def test_missing_fee_is_a_fail_not_zero(tmp_path, capsys):
+    def m(s):
+        s["fees"][s["tickers"]["FXAIX"]["c"]]["n"] = None
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    line = next(l for l in out.splitlines() if "FXAIX" in l and l.startswith("FAIL"))
+    assert code == 1 and "missing" in line
+
+
+def test_missing_fee_row_is_a_fail(tmp_path, capsys):
+    def m(s):
+        del s["fees"][s["tickers"]["SPY"]["c"]]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "SPY" in l and "missing" in l for l in out.splitlines())
+
+
+def test_dropped_count_fails(tmp_path, capsys):
+    def m(s):
+        s["manifest"]["counts"]["dropped"] = 3
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "dropped" in l and "3" in l for l in out.splitlines())
+
+
+def test_source_not_ok_fails(tmp_path, capsys):
+    def m(s):
+        s["manifest"]["sources"]["gleif"]["ok"] = False
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "gleif" in l for l in out.splitlines())
+
+
+def test_skipped_source_is_a_note(tmp_path, capsys):
+    def m(s):
+        s["manifest"]["sources"]["tiingo"] = {"ok": False, "skipped": "no key"}
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert any(l.startswith("NOTE") and "tiingo" in l and "no key" in l for l in out.splitlines())
+
+
+def test_count_within_and_outside_15_percent(tmp_path, capsys):
+    want = acc.SPEC["VADAX"]["count"]
+    make_site(tmp_path, lambda s: _set_count(s, "VADAX", int(want * 1.14)))
+    assert run(tmp_path, capsys)[0] == 0
+    other = tmp_path / "b"
+    other.mkdir()
+    make_site(other, lambda s: _set_count(s, "VADAX", int(want * 1.2)))
+    code, out = run(other, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "VADAX" in l for l in out.splitlines())
+
+
+def _set_count(s, ticker, n):
+    series = s["tickers"][ticker]["s"]
+    s["docs"][series]["pos"] = _pos(n, tag="Z")
+
+
+def test_looked_through_rows_are_not_counted(tmp_path, capsys):
+    def m(s):
+        series = s["tickers"]["SPY"]["s"]
+        for p in _pos(900, tag="V"):
+            p["via"] = "S800000001"
+            s["docs"][series]["pos"].append(p)
+    make_site(tmp_path, m)
+    assert run(tmp_path, capsys)[0] == 0
+
+
+def test_partial_flag_checked(tmp_path, capsys):
+    def m(s):
+        s["docs"][s["tickers"]["GFIRX"]["s"]]["partial"] = False
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "GFIRX" in l for l in out.splitlines())
+
+
+def test_front_load_checked(tmp_path, capsys):
+    def m(s):
+        s["fees"][s["tickers"]["AGTHX"]["c"]]["fl"] = None
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "AGTHX" in l and "fl" in l for l in out.splitlines())
+
+
+def test_vtsax_must_share_vti_file(tmp_path, capsys):
+    def m(s):
+        s["tickers"]["VTSAX"]["s"] = "S000000001"
+        s["docs"]["S000000001"] = s["docs"][s["tickers"]["VTI"]["s"]]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "VTSAX" in l for l in out.splitlines())
+
+
+def test_vfifx_needs_four_funds_and_apple_via(tmp_path, capsys):
+    def m(s):
+        doc = s["docs"][s["tickers"]["VFIFX"]["s"]]
+        doc["fof"] = doc["fof"][:3]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "VFIFX" in l for l in out.splitlines())
+
+    other = tmp_path / "b"
+    other.mkdir()
+
+    def m2(s):
+        for p in s["docs"][s["tickers"]["VFIFX"]["s"]]["pos"]:
+            p.pop("via", None)
+    make_site(other, m2)
+    code, out = run(other, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "VFIFX" in l and "Apple" in l for l in out.splitlines())
+
+
+def test_arty_alt_set_is_ok_and_noted(tmp_path, capsys):
+    def m(s):
+        doc = s["docs"][s["tickers"]["ARTY"]["s"]]
+        doc["src"] = "tickerinside"
+        doc["alt"] = {"asof": "2026-09-30", "src": "sec_nport"}
+        doc["pos"] = _pos(80, tag="A")
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+
+def test_arty_sec_count_off_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: _set_count(s, "ARTY", 120))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "ARTY" in l for l in out.splitlines())
+
+
+def test_opocx_missing_is_a_note(tmp_path, capsys):
+    def m(s):
+        del s["tickers"]["OPOCX"]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert any(l.startswith("NOTE") and "OPOCX" in l and "MISSING (see docs/acceptance.md)" in l for l in out.splitlines())
+
+
+def test_unknown_ticker_other_than_opocx_fails(tmp_path, capsys):
+    def m(s):
+        del s["tickers"]["SPY"]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "SPY" in l for l in out.splitlines())
+
+
+def test_style_share_note_while_waiting_and_fail_when_not(tmp_path, capsys):
+    def waiting(s):
+        s["manifest"]["sources"]["sec_facts"]["waiting"] = "2026-12"
+        s["docs"][s["tickers"]["VTI"]["s"]]["x"]["ss"] = {"LG": 0.1, "not_classified": 0.9}
+    make_site(tmp_path, waiting)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert any(l.startswith("NOTE") and "sec_facts" in l and "waiting" in l for l in out.splitlines())
+    assert any(l.startswith("NOTE") and "size" in l.lower() and "10.0%" in l for l in out.splitlines())
+
+    other = tmp_path / "b"
+    other.mkdir()
+
+    def low(s):
+        s["docs"][s["tickers"]["VTI"]["s"]]["x"]["ss"] = {"LG": 0.5, "not_classified": 0.5}
+    make_site(other, low)
+    code, out = run(other, capsys)
+    assert code == 1 and any(l.startswith("FAIL") and "size" in l.lower() for l in out.splitlines())
+
+
+def test_local_dir_reports_total_and_largest(tmp_path, capsys):
+    make_site(tmp_path)
+    _, out = run(tmp_path, capsys)
+    assert "total site size" in out and "largest file" in out
+
+
+def test_missing_site_file_fails_cleanly(tmp_path, capsys):
+    code = acc.main(["--base", str(tmp_path / "nothing")])
+    out = capsys.readouterr().out
+    assert code == 1 and "FAIL" in out
