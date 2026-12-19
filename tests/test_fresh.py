@@ -1,0 +1,264 @@
+import json
+from datetime import date
+
+import pytest
+
+from pipeline import fresh, net, store
+from pipeline.fresh import check, refresh, to_positions
+from pipeline.rollup import all_funds, build_fund
+from tests.helpers import load
+
+TODAY = date(2026, 12, 19)
+AAPL_LEI = "HWUPKR0MPOU8FGXBT394"
+
+
+@pytest.fixture
+def db():
+    return store.connect(":memory:")
+
+
+def ti(layer="issuer", weights=None, n=None, asof="2026-12-17", name="Test ETF"):
+    """A TickerInside fund file: `weights` are fractions; with none given, 10 holdings of 10% each."""
+    weights = weights if weights is not None else [0.1] * 10
+    d = {"ticker": "TST", "name": name, "page_url": "https://tickerinside.com/etf/tst/", "source_layer": layer,
+         "as_of": "2026-12-18", "holdings_as_of": asof, "identifiers": {"series_id": "S_TST", "class_id": "C_TST"},
+         "holdings": {f"T{i}": round(w * 100, 6) for i, w in enumerate(weights)}}
+    if n is not None:
+        d["positions"] = n
+    return d
+
+
+def sec_doc(asof="2026-09-30", n=10, long_total=1.0, pos=None):
+    d = {"s": "S_TST", "n": "Test ETF", "asof": asof, "x": {"alloc": {"long": {"cash": 0.0, "us_stock": long_total}}}}
+    if pos is not None:
+        d["pos"] = pos
+    else:
+        d["n_stock"] = n
+    return d
+
+
+def add_fund(db, key, name=None, report_date="2026-09-30"):
+    db.execute("INSERT OR REPLACE INTO funds(series_key, name, lei, net_assets, report_date, filed, form, accession, url) "
+               "VALUES (?,?,?,?,?,?,?,?,?)", (key, name or key, None, 5e9, report_date, "2026-11-24", "NPORT-P", "acc", "https://sec/" + key))
+
+
+def add_sec_position(db, series, n, name, pct, country="US", ticker=None):
+    db.execute("INSERT INTO positions(series_key, n, name, ticker, pct, asset_cat, issuer_cat, country) VALUES (?,?,?,?,?,?,?,?)",
+               (series, n, name, ticker, pct, "EC", "CORP", country))
+
+
+def add_etf(db, ticker, series, class_id=None, kind="etf"):
+    db.execute("INSERT INTO tickers(ticker, series_key, class_id, kind) VALUES (?,?,?,?)", (ticker, series, class_id, kind))
+
+
+def add_security(db, key, ticker, country="US", lei=None, sector=None, name=None):
+    db.execute("INSERT INTO securities(key, name, ticker, lei, sector, country) VALUES (?,?,?,?,?,?)", (key, name, ticker, lei, sector, country))
+
+
+def accept_fresh(db, series, file, accepted=1):
+    db.execute("INSERT OR REPLACE INTO fresh(series_key, asof, url, n, payload, checked, accepted, reason) VALUES (?,?,?,?,?,?,?,?)",
+               (series, file["holdings_as_of"], file["page_url"], len(file["holdings"]), json.dumps(file), "2026-12-19", accepted, "ok"))
+
+
+# ---- check ----
+
+def test_accepts_newer_issuer_file():
+    ok, why = check(load("tickerinside_arty.json"), sec_doc(asof="2026-09-30", n=65), TODAY)
+    assert ok, why
+
+
+def test_rejects_sec_layer():
+    assert check(ti(layer="sec_nport"), sec_doc(), TODAY)[0] is False
+
+
+def test_rejects_bad_sum():
+    assert check(ti(weights=[0.3, 0.3]), sec_doc(n=2), TODAY)[0] is False
+
+
+def test_rejects_count_jump():
+    assert check(ti(n=300), sec_doc(n=65), TODAY)[0] is False
+
+
+def test_rejects_stale():
+    assert check(ti(asof="2026-11-01"), None, TODAY)[0] is False
+
+
+def test_date_window_is_ten_days_back_and_five_ahead():
+    assert check(ti(asof="2026-12-09"), None, TODAY)[0] is True
+    assert check(ti(asof="2026-12-08"), None, TODAY)[0] is False
+    assert check(ti(asof="2026-12-24"), None, TODAY)[0] is True
+    assert check(ti(asof="2026-12-25"), None, TODAY)[0] is False
+
+
+def test_must_be_strictly_later_than_the_sec_version():
+    assert check(ti(asof="2026-12-17"), sec_doc(asof="2026-12-17"), TODAY)[0] is False
+    assert check(ti(asof="2026-12-17"), sec_doc(asof="2026-12-16"), TODAY)[0] is True
+
+
+def test_sum_rule_is_skipped_for_leveraged_funds():
+    assert check(ti(weights=[0.3, 0.3]), sec_doc(n=2, long_total=1.8), TODAY)[0] is True      # SEC long total above 1.10
+    assert check(ti(weights=[0.3, 0.3], name="ProShares UltraPro QQQ"), sec_doc(n=2), TODAY)[0] is True
+    assert check(ti(weights=[0.3, 0.3], name="Direxion Daily 3X Bull"), None, TODAY)[0] is True
+    assert check(ti(weights=[0.3, 0.3], name="Short Inverse Fund"), None, TODAY)[0] is True
+    assert check(ti(weights=[0.3, 0.3]), None, TODAY)[0] is False
+
+
+def test_count_rule_uses_positions_else_holdings_and_falls_back_to_pos_rows():
+    assert check(ti(), sec_doc(n=20), TODAY)[0] is True and check(ti(), sec_doc(n=21), TODAY)[0] is False   # 10 of 20 / 21
+    assert check(ti(), sec_doc(n=5), TODAY)[0] is True and check(ti(), sec_doc(n=4), TODAY)[0] is False
+    rows = [{"a": "stock"}] * 12 + [{"a": "bond"}] * 50
+    assert check(ti(), sec_doc(pos=rows), TODAY)[0] is True
+    assert check(ti(), sec_doc(pos=[{"a": "stock"}] * 30), TODAY)[0] is False
+
+
+# ---- to_positions ----
+
+def test_to_positions_us_key(db):
+    add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI, sector="technology", name="Apple Inc")
+    pos = to_positions({"holdings": {"AAPL": 6.5}}, db)
+    assert len(pos) == 1 and pos[0]["key"] == "N:APPLE" and pos[0]["pct"] == pytest.approx(0.065) and pos[0]["asset_cat"] == "EC"
+
+
+def test_to_positions_normalizes_class_tickers(db):
+    add_security(db, "N:BERKSHIRE", "BRK/B")
+    assert to_positions({"holdings": {"BRK.B": 1.0}}, db)[0]["key"] == "N:BERKSHIRE"
+
+
+def test_to_positions_foreign_key_needs_the_country(db):
+    add_security(db, "N:TSMC", "2330", country="TW")
+    add_security(db, "N:OTHER", "2330", country="JP")
+    p = to_positions({"holdings": {"2330.TW": 4.0, "2330.JP": 1.0}}, db)
+    assert [x["key"] for x in p] == ["N:TSMC", "N:OTHER"]
+
+
+def test_to_positions_pfd_is_other(db):
+    add_security(db, "N:BANK", "BAC")
+    p = to_positions({"holdings": {"BAC.PFD": 0.5, "BAC": 1.0}}, db)
+    assert p[0]["asset_cat"] == "EP" and p[0]["key"] == "N:BANK" and p[1]["asset_cat"] == "EC"
+
+
+def test_to_positions_unknown_key(db):
+    p = to_positions({"holdings": {"ZZZZ": 1.0, "9999.TW": 1.0, "123A": 0.5}}, db)
+    assert [x["key"] for x in p] == ["T:ZZZZ", "T:9999.TW", "T:123A"]
+    assert p[0]["country"] is None and p[1]["country"] == "TW"
+
+
+def test_to_positions_ambiguous_match_prefers_lei_else_unknown(db):
+    add_security(db, "N:A1", "DUP")
+    add_security(db, "N:A2", "DUP", lei=AAPL_LEI)
+    add_security(db, "N:B1", "TWO")
+    add_security(db, "N:B2", "TWO")
+    p = to_positions({"holdings": {"DUP": 1.0, "TWO": 1.0}}, db)
+    assert [x["key"] for x in p] == ["N:A2", "T:TWO"]
+
+
+# ---- refresh ----
+
+def stub(monkeypatch, files):
+    calls = []
+
+    def fake(url, **kw):
+        calls.append(url)
+        v = files[url.rsplit("/", 1)[1].split(".json")[0].upper()]
+        if isinstance(v, int):
+            raise net.FetchError(v, url)
+        return v
+    monkeypatch.setattr(net, "get_json", fake)
+    return calls
+
+
+def test_refresh_stores_verdicts_and_a_404(db, monkeypatch):
+    add_etf(db, "ZZZ", "S_Z")       # no file: 404
+    add_etf(db, "AAA", "S_ARTY")
+    add_etf(db, "BBB", "S_ARTY")    # a second ticker of the same series is not fetched
+    add_etf(db, "VTSAX", "S_ARTY", kind="mf")
+    add_fund(db, "S_ARTY", report_date="2026-09-30")
+    for i in range(1, 66):
+        add_sec_position(db, "S_ARTY", i, f"Co {i}", 0.015)
+    calls = stub(monkeypatch, {"AAA": load("tickerinside_arty.json"), "ZZZ": 404})
+    assert refresh(db, today=TODAY) == {"fetched": 2, "accepted": 1}
+    assert calls == ["https://tickerinside.com/api/v1/fund/aaa.json", "https://tickerinside.com/api/v1/fund/zzz.json"]
+    z = db.execute("SELECT accepted, reason, payload, checked FROM fresh WHERE series_key = 'S_Z'").fetchone()
+    assert z == (0, "404", None, "2026-12-19")
+    a = db.execute("SELECT asof, url, n, accepted, reason, checked FROM fresh WHERE series_key = 'S_ARTY'").fetchone()
+    assert a == ("2026-12-17", "https://tickerinside.com/etf/arty/", 50, 1, "ok", "2026-12-19")
+    assert json.loads(db.execute("SELECT payload FROM fresh WHERE series_key = 'S_ARTY'").fetchone()[0])["holdings"]["AVGO"] == 5.7714
+
+
+def test_refresh_rejection_and_other_errors_are_stored(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+    add_etf(db, "BBB", "S_B")
+    stub(monkeypatch, {"AAA": ti(layer="sec_nport"), "BBB": 503})
+    assert refresh(db, today=TODAY) == {"fetched": 2, "accepted": 0}
+    assert dict(db.execute("SELECT series_key, accepted FROM fresh")) == {"S_A": 0, "S_B": 0}
+    assert "sec_nport" in db.execute("SELECT reason FROM fresh WHERE series_key = 'S_A'").fetchone()[0]
+    assert db.execute("SELECT reason FROM fresh WHERE series_key = 'S_B'").fetchone()[0] == "fetch failed: 503"
+
+
+def test_refresh_stops_at_the_budget(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+    calls = stub(monkeypatch, {"AAA": ti()})
+    assert refresh(db, budget_s=0, today=TODAY) == {"fetched": 0, "accepted": 0} and calls == []
+
+
+def test_refresh_writes_fees_only_when_absent(db, monkeypatch):
+    add_etf(db, "AAA", "S_A", class_id="C_AAA")
+    file = {**ti(), "identifiers": {"series_id": "S_A", "class_id": "C_NEW"}, "expense_ratio": 0.47, "expense_ratio_gross": 0.5,
+            "expense_ratio_as_of": "2026-07-27", "expense_ratio_filing_url": "https://sec/f/"}
+    stub(monkeypatch, {"AAA": file})
+    refresh(db, today=TODAY)
+    row = db.execute("SELECT gross, net, filed, url, src FROM fees WHERE class_id = 'C_NEW'").fetchone()
+    assert row == (0.005, 0.0047, "2026-07-27", "https://sec/f/", "tickerinside")
+    db.execute("UPDATE fees SET net = 0.001, src = 'sec_rr' WHERE class_id = 'C_NEW'")
+    refresh(db, today=TODAY)
+    assert db.execute("SELECT net, src FROM fees WHERE class_id = 'C_NEW'").fetchone() == (0.001, "sec_rr")
+    # no class id in the file: the tickers table's class is used
+    file2 = {k: v for k, v in file.items() if k != "identifiers"}
+    stub(monkeypatch, {"AAA": file2})
+    refresh(db, today=TODAY)
+    assert db.execute("SELECT src FROM fees WHERE class_id = 'C_AAA'").fetchone() == ("tickerinside",)
+
+
+# ---- build_fund ----
+
+def arty_db(db, with_sec=True):
+    add_security(db, "N:BROADCOM", "AVGO", sector="technology", name="Broadcom Inc")
+    add_security(db, "N:TSMC", "2330", country="TW", sector="technology", name="TSMC")
+    if with_sec:
+        add_fund(db, "S_ARTY", name="iShares Future AI & Tech ETF")
+        add_sec_position(db, "S_ARTY", 1, "Old Co", 0.9)
+    accept_fresh(db, "S_ARTY", load("tickerinside_arty.json"))
+
+
+def test_build_fund_prefers_fresh_and_keeps_alt(db):
+    arty_db(db)
+    doc = build_fund(db, "S_ARTY")
+    assert doc["src"] == "tickerinside" and doc["alt"]["src"] == "sec_nport"
+    assert doc["alt"] == {"asof": "2026-09-30", "src": "sec_nport", "url": "https://sec/S_ARTY"}
+    assert doc["asof"] == "2026-12-17" and doc["filed"] == "2026-12-18" and doc["url"] == "https://tickerinside.com/etf/arty/"
+    assert doc["na"] == 5e9 and doc["n"] == "iShares Future AI & Tech ETF"
+    assert next(p for p in doc["pos"] if p["k"] == "N:BROADCOM")["p"] == pytest.approx(0.057714)
+    assert not any(p["n"] == "Old Co" for p in doc["pos"] if "n" in p)
+    assert build_fund(db, "S_ARTY", use_fresh=False)["src"] == "sec_nport"
+
+
+def test_build_fund_fresh_without_sec_fund(db):
+    arty_db(db, with_sec=False)
+    doc = build_fund(db, "S_ARTY")
+    assert doc["src"] == "tickerinside" and doc["alt"] is None and doc["na"] is None
+    assert doc["n"] == "iShares Future AI & Tech ETF" and doc["x"]["alloc"]["long"]["cash"] == pytest.approx(0.0106, abs=1e-5)
+    assert [s for s, _ in all_funds(db)] == ["S_ARTY"]
+    with pytest.raises(KeyError):
+        build_fund(db, "S_ARTY", use_fresh=False)
+
+
+def test_unaccepted_fresh_is_ignored(db):
+    arty_db(db)
+    db.execute("UPDATE fresh SET accepted = 0")
+    assert build_fund(db, "S_ARTY")["src"] == "sec_nport"
+
+
+def test_fresh_document_has_no_identifiers(db):
+    arty_db(db)
+    text = json.dumps(build_fund(db, "S_ARTY"))
+    assert "BBG" not in text and "0001100663" not in text

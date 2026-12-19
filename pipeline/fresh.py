@@ -1,0 +1,203 @@
+"""Fresher ETF layer: TickerInside republishes many ETFs' daily issuer holdings files.
+
+`refresh` fetches one file per ETF series (politely: tickerinside.com is throttled to 4 a second
+in `net`, and a run stops at 5,000 requests), `check` decides whether a file may replace the
+SEC N-PORT holdings, and `rollup.build_fund` uses an accepted file in place of the SEC positions,
+keeping the SEC version's date, source and link in `alt`.
+
+TickerInside lists stock lines only, as percent of the fund. Everything here works in fractions.
+Cash is not listed: the rollup's cash remainder (1 - sum of weights) covers it.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+import urllib.parse
+from datetime import date, datetime
+
+from pipeline import net, rollup, store
+
+log = logging.getLogger(__name__)
+
+API = "https://tickerinside.com/api/v1/fund/{ticker}.json"
+MAX_REQUESTS = 5000
+MAX_AGE_DAYS = 10     # holdings_as_of may be this many days before today ...
+MAX_AHEAD_DAYS = 5    # ... or this many after it (issuers date a file with the next business day)
+SUM_RANGE = (0.90, 1.10)
+COUNT_RANGE = (0.5, 2.0)
+LONG_SKIP = 1.10      # rule 4 is skipped when the SEC version's long total is above this
+LEVERAGED = ("2X", "3X", "ULTRA", "INVERSE")
+KEEP = ("ticker", "name", "page_url", "cite_as", "license", "identifiers", "source_layer", "as_of", "holdings_as_of",
+        "positions", "holdings", "expense_ratio", "expense_ratio_gross", "expense_ratio_as_of", "expense_ratio_filing_url")
+
+
+def _date(s) -> date | None:
+    try:
+        return datetime.strptime(str(s)[:10], "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _weights(ti: dict) -> list[float]:
+    """Holdings weights as fractions (TickerInside gives percent). Entries that are not numbers are left out."""
+    out = []
+    for v in (ti.get("holdings") or {}).values():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out.append(v / 100)
+    return out
+
+
+def ti_count(ti: dict) -> int:
+    n = ti.get("positions")
+    return n if isinstance(n, int) and not isinstance(n, bool) else len(ti.get("holdings") or {})
+
+
+def sec_count(sec_doc: dict) -> int:
+    n = sec_doc.get("n_stock")
+    if n is not None:
+        return n
+    return sum(1 for p in sec_doc.get("pos") or [] if p.get("a") == "stock")
+
+
+def check(ti: dict, sec_doc: dict | None, today: date) -> tuple[bool, str]:
+    """May this TickerInside file replace the SEC holdings? `(True, "ok")` or `(False, reason)`."""
+    if ti.get("source_layer") != "issuer":
+        return False, f"source layer is {ti.get('source_layer')!r}, not 'issuer'"
+    asof = _date(ti.get("holdings_as_of"))
+    if asof is None:
+        return False, "no holdings date"
+    days_old = (today - asof).days
+    if days_old > MAX_AGE_DAYS:
+        return False, f"holdings dated {asof}, {days_old} days old"
+    if days_old < -MAX_AHEAD_DAYS:
+        return False, f"holdings dated {asof}, {-days_old} days in the future"
+    if sec_doc is not None:
+        sec_asof = _date(sec_doc.get("asof"))
+        if sec_asof is not None and asof <= sec_asof:
+            return False, f"holdings dated {asof} are not later than the SEC version ({sec_asof})"
+    skip_sum = str(ti.get("name") or "").upper()
+    skip_sum = any(tag in skip_sum for tag in LEVERAGED)
+    if sec_doc is not None:
+        long_total = sum(((sec_doc.get("x") or {}).get("alloc") or {}).get("long", {}).values())
+        skip_sum = skip_sum or long_total > LONG_SKIP
+    if not skip_sum:
+        total = sum(_weights(ti))
+        if not SUM_RANGE[0] <= total <= SUM_RANGE[1]:
+            return False, f"weights sum to {total:.3f}"
+    if sec_doc is not None:
+        mine, theirs = ti_count(ti), sec_count(sec_doc)
+        if not theirs * COUNT_RANGE[0] <= mine <= theirs * COUNT_RANGE[1]:
+            return False, f"{mine} positions against {theirs} in the SEC version"
+    return True, "ok"
+
+
+def _norm(ticker: str | None) -> str:
+    return re.sub(r"[/\s]+", ".", (ticker or "").strip().upper())
+
+
+def _resolve(index: dict, key: str) -> tuple[str | None, str | None]:
+    """(securities key or None, country code from a `CODE.XX` key or None)."""
+    nk = _norm(key)
+    if nk.endswith(".PFD"):
+        nk = nk[: -len(".PFD")]
+    cands = index.get(nk, [])
+    country = None
+    m = re.fullmatch(r"(.+)\.([A-Z]{2})", nk)
+    if m and not cands:
+        code, country = m.groups()
+        cands = [c for c in index.get(code, []) if (c[2] or "").upper() == country]
+    if len(cands) > 1:
+        cands = [c for c in cands if c[1]] or cands
+    if len(cands) == 1:
+        return cands[0][0], country
+    return None, country
+
+
+def to_positions(ti: dict, conn, _ctx=None) -> list[dict]:
+    """Each holding as a position `rollup` can consume (weights as fractions in `pct`)."""
+    ctx = _ctx or rollup._Ctx(conn)
+    index = ctx.sec_by_ticker
+    series = (ti.get("identifiers") or {}).get("series_id") or ""
+    out = []
+    for n, (key, w) in enumerate((ti.get("holdings") or {}).items(), start=1):
+        if not isinstance(w, (int, float)) or isinstance(w, bool):
+            continue
+        pfd = key.upper().endswith(".PFD")
+        sec_key, country = _resolve(index, key)
+        out.append({"series_key": series, "n": n, "name": None, "title": None, "lei": None, "cusip": None, "isin": None,
+                    "ticker": key.upper(), "pct": w / 100, "asset_cat": "EP" if pfd else "EC", "issuer_cat": "CORP",
+                    "country": country, "deriv_cat": None, "m_figi": None, "m_ticker": None, "m_name": None,
+                    "key": sec_key or f"T:{key}"})
+    return out
+
+
+def _trim(ti: dict) -> dict:
+    return {k: ti[k] for k in KEEP if k in ti}
+
+
+def _fee_pct(v) -> float | None:
+    return round(v / 100, 8) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _store_fees(conn, ti: dict, ticker: str) -> None:
+    class_id = (ti.get("identifiers") or {}).get("class_id")
+    if not class_id:
+        row = conn.execute("SELECT class_id FROM tickers WHERE ticker = ?", (ticker,)).fetchone()
+        class_id = row[0] if row else None
+    net_fee, gross = _fee_pct(ti.get("expense_ratio")), _fee_pct(ti.get("expense_ratio_gross"))
+    if not class_id or (net_fee is None and gross is None):
+        return
+    conn.execute("INSERT OR IGNORE INTO fees(class_id, gross, net, filed, url, src) VALUES (?,?,?,?,?,?)",
+                 (class_id, gross, net_fee, ti.get("expense_ratio_as_of"), ti.get("expense_ratio_filing_url"), "tickerinside"))
+
+
+def _save(conn, series: str, today: date, *, asof=None, url=None, n=None, payload=None, accepted=False, reason: str) -> None:
+    conn.execute("INSERT OR REPLACE INTO fresh(series_key, asof, url, n, payload, checked, accepted, reason) VALUES (?,?,?,?,?,?,?,?)",
+                 (series, asof, url, n, payload, today.isoformat(), 1 if accepted else 0, reason))
+
+
+def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
+    """Fetch one TickerInside file per ETF series and store the verdict. Returns `{"fetched", "accepted"}`."""
+    today = today or date.today()
+    ctx = rollup._Ctx(conn)
+    todo = conn.execute("SELECT series_key, MIN(ticker) FROM tickers WHERE kind = 'etf' AND series_key IS NOT NULL "
+                        "GROUP BY series_key ORDER BY series_key").fetchall()
+    start = time.monotonic()
+    fetched = accepted = 0
+    for series, ticker in todo:
+        if fetched >= MAX_REQUESTS or time.monotonic() - start >= budget_s:
+            break
+        url = API.format(ticker=urllib.parse.quote(ticker.lower(), safe="."))
+        fetched += 1
+        try:
+            ti = net.get_json(url)
+        except net.FetchError as e:
+            with store.transaction(conn):
+                _save(conn, series, today, url=url, reason="404" if e.status == 404 else f"fetch failed: {e.status}")
+            continue
+        except Exception as e:  # a bad body or a dropped connection must not stop the run
+            log.warning("TickerInside %s: %s", ticker, e)
+            with store.transaction(conn):
+                _save(conn, series, today, url=url, reason=f"error: {type(e).__name__}")
+            continue
+        if not isinstance(ti, dict):
+            with store.transaction(conn):
+                _save(conn, series, today, url=url, reason="not a fund file")
+            continue
+        sec_doc = None
+        if series in ctx.funds:
+            try:
+                sec_doc = rollup.build_fund(conn, series, ctx, use_fresh=False)
+                sec_doc["n_stock"] = sum(1 for p in ctx.positions(series)
+                                         if rollup.asset_type(p["asset_cat"], p["issuer_cat"], p["deriv_cat"]) == "stock")
+            except Exception:
+                log.exception("SEC version of %s could not be built; checking the file on its own", series)
+        ok, reason = check(ti, sec_doc, today)
+        accepted += ok
+        with store.transaction(conn):
+            _save(conn, series, today, asof=ti.get("holdings_as_of"), url=ti.get("page_url") or url, n=ti_count(ti),
+                  payload=json.dumps(_trim(ti)), accepted=ok, reason=reason)
+            _store_fees(conn, ti, ticker)
+    return {"fetched": fetched, "accepted": accepted}

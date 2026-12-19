@@ -70,6 +70,7 @@ class _Ctx:
         self._figi_lei = None
         self._sec: dict[str, dict | None] = {}
         self._ticker_series: dict[str, str | None] = {}
+        self._sec_by_ticker = None
 
     @property
     def funds(self) -> dict[str, dict]:
@@ -112,6 +113,29 @@ class _Ctx:
             self._sec[key] = dict(zip(("name", "ticker", "sector", "country", "size", "style"), row)) if row else None
         return self._sec[key]
 
+    @property
+    def sec_by_ticker(self) -> dict[str, list[tuple]]:
+        """Normalized ticker ("/" and spaces become dots, upper case) -> [(securities key, lei, country)], for the fresh ETF layer."""
+        if self._sec_by_ticker is None:
+            self._sec_by_ticker = {}
+            for key, ticker, lei, country in self.conn.execute(
+                    "SELECT key, ticker, lei, country FROM securities WHERE ticker IS NOT NULL ORDER BY key"):
+                norm = re.sub(r"[/\s]+", ".", ticker.strip().upper())
+                if norm:
+                    self._sec_by_ticker.setdefault(norm, []).append((key, (lei or "").strip() or None, country))
+        return self._sec_by_ticker
+
+    def fresh(self, series_key: str) -> dict | None:
+        """The accepted TickerInside file for a series, as {"ti": file, "url": page url}, or None."""
+        row = self.conn.execute("SELECT payload, url FROM fresh WHERE series_key = ? AND accepted = 1", (series_key,)).fetchone()
+        if not row or not row[0]:
+            return None
+        try:
+            ti = json.loads(row[0])
+        except ValueError:
+            return None
+        return {"ti": ti, "url": row[1] or ti.get("page_url")} if isinstance(ti, dict) else None
+
     def ticker_series(self, ticker: str | None) -> str | None:
         if not ticker:
             return None
@@ -143,6 +167,8 @@ class _Ctx:
 
 
 def _key(ctx: _Ctx, pos: dict) -> str:
+    if pos.get("key"):  # the fresh ETF layer already matched this holding to an issuer key
+        return pos["key"]
     lei = (pos["lei"] or "").strip().upper()
     if not identify.LEI_RE.match(lei):
         mapped = ctx.figi_lei.get(pos["m_figi"]) if pos["m_figi"] else None
@@ -170,7 +196,7 @@ def _has(text: str | None, banned: set[str]) -> bool:
 
 
 def _strip(text: str | None, banned: set[str]) -> str | None:
-    for b in banned:
+    for b in sorted(banned, key=len, reverse=True):  # an ISIN before the CUSIP inside it, or a fragment like "US5" is left
         text = re.sub(re.escape(b), "", text or "", flags=re.I)
     text = " ".join((text or "").split())
     return text or None
@@ -259,7 +285,7 @@ def _exposures(rows: list, rem: float) -> dict:
 
 
 def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
-    fund = ctx.funds[series]
+    fund = ctx.funds.get(series) or {"dur": None, "ig": None}
     out = {}
     for field in ("dur", "ig"):
         vals = [(w, ctx.funds[c][field]) for c, w in fof.items() if ctx.funds[c][field] is not None]
@@ -271,16 +297,25 @@ def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
     return out
 
 
-def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
-    """The `h/` document for one fund series."""
+def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool = True) -> dict:
+    """The `h/` document for one fund series.
+
+    When the series has an accepted TickerInside file (and `use_fresh`), its direct positions come from
+    that file and the SEC version's date, source and link move to `alt`. `use_fresh=False` builds the SEC version.
+    """
     ctx = _ctx or _Ctx(conn)
     fund = ctx.funds.get(series_key)
-    if fund is None:
+    fresh = ctx.fresh(series_key) if use_fresh else None
+    if fund is None and fresh is None:
         raise KeyError(series_key)
     rows: list[dict] = []
     fof: dict[str, float] = {}
     banned: set[str] = set()
-    _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof, banned)
+    if fresh:
+        from pipeline import fresh as fresh_layer  # not at the top: fresh imports this module
+        rows.extend(_row(ctx, p, p["pct"], None) for p in fresh_layer.to_positions(fresh["ti"], conn, ctx))
+    else:
+        _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof, banned)
 
     rem = 1.0 - sum(r["w"] for r in rows)
     x = _exposures(rows, rem)
@@ -310,16 +345,26 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
     total_long = sum(x["alloc"]["long"].values())
     deriv = [abs(r["w"]) for r in rows if r["a"] == "derivative"]
     partial = sum(deriv) >= PARTIAL_DERIVATIVES or (rem >= PARTIAL_CASH and bool(deriv))
+    if fresh:
+        ti = fresh["ti"]
+        head = {"n": (fund or {}).get("name") or ti.get("name"), "asof": ti.get("holdings_as_of"), "filed": ti.get("as_of"),
+                "src": "tickerinside", "url": fresh["url"], "na": fund["net_assets"] if fund else None}
+        alt = {"asof": fund["report_date"], "src": "sec_nport", "url": fund["url"]} if fund else None
+    else:
+        head = {"n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
+                "url": fund["url"], "na": fund["net_assets"]}
+        alt = None
     doc = {
-        "s": series_key, "n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
-        "url": fund["url"], "na": fund["net_assets"],
+        "s": series_key, **head,
         "cov": _r(1 - x["alloc"]["long"][NC] / total_long) if total_long else None,
         "partial": partial, "stale": False,
         "fof": [{"s": c, "w": _r(w), "asof": ctx.funds[c]["report_date"]} for c, w in sorted(fof.items())],
-        "x": x, "pos": pos, "other": _r(other), "alt": None,
+        "x": x, "pos": pos, "other": _r(other), "alt": alt,
     }
-    text = json.dumps(doc).upper()
-    if any(b in text for b in banned):  # last line of defence: never publish a CUSIP or ISIN
+    # last line of defence: never publish a CUSIP or ISIN. Only text fields are scanned, so digits
+    # inside a url or net assets cannot falsely match an all-numeric CUSIP.
+    texts = [doc["n"]] + [v for r in doc["fof"] + doc["pos"] for v in r.values() if isinstance(v, str)]
+    if any(b in (t or "").upper() for t in texts for b in banned):
         raise ValueError(f"{series_key}: document still carries a CUSIP or ISIN")
     return doc
 
@@ -327,7 +372,8 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
 def all_funds(conn) -> Iterator[tuple[str, dict]]:
     """Every fund's document, by series key. One bad fund is logged and skipped."""
     ctx = _Ctx(conn)
-    for key in list(ctx.funds):
+    fresh_only = [r[0] for r in conn.execute("SELECT series_key FROM fresh WHERE accepted = 1")]
+    for key in sorted(set(ctx.funds) | set(fresh_only)):
         try:
             doc = build_fund(conn, key, ctx)
         except Exception:

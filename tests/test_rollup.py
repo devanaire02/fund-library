@@ -334,3 +334,19 @@ def test_cycle_weights_and_leftover_fund_row(db):
     assert [f["s"] for f in doc["fof"]] == ["B"]
     assert doc["x"]["alloc"]["long"]["not_classified"] == pytest.approx(0.25)
     assert doc["x"]["alloc"]["long"]["cash"] == pytest.approx(0.75)
+
+
+# ---- Task 10 carry-overs from Task 9 ----
+
+def test_strip_removes_isin_before_the_cusip_inside_it():
+    assert rollup._strip("Apple US0378331005 Inc", {"037833100", "US0378331005"}) == "Apple Inc"
+    assert rollup._strip("Apple US0378331005 Inc", {"US0378331005", "037833100"}) == "Apple Inc"
+
+
+def test_cusip_digits_in_url_do_not_skip_the_fund(db):
+    add_fund(db, "F", name="Fine Fund")
+    db.execute("UPDATE funds SET url = 'https://example/123456789/primary_doc.xml', net_assets = 123456789 WHERE series_key = 'F'")
+    add_position(db, "F", name="Foo", cusip="123456789", pct=0.5)
+    doc = build_fund(db, "F")
+    assert doc["url"].endswith("123456789/primary_doc.xml") and doc["na"] == 123456789
+    assert [s for s, _ in all_funds(db)] == ["F"]

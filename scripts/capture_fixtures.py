@@ -47,10 +47,11 @@ def _write(name: str, obj) -> None:
 
 
 def tickerinside() -> None:
-    """Real TickerInside fund files; holdings cut to 25, weekly series cut to 8."""
+    """Real TickerInside fund files; holdings cut to 25 (kept whole when a file has 200 or fewer), weekly series cut to 8."""
     for ticker in ("ARTY", "VTI"):
         d = net.get_json(f"https://tickerinside.com/api/v1/fund/{ticker}.json")
-        d["holdings"] = dict(list(d["holdings"].items())[:25])
+        if len(d["holdings"]) > 200:
+            d["holdings"] = dict(list(d["holdings"].items())[:25])
         d["weekly"] = d["weekly"][:8]
         _write(f"tickerinside_{ticker.lower()}.json", d)
 
