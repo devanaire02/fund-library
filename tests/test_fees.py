@@ -1,0 +1,386 @@
+import csv
+import io
+import json
+import zipfile
+from datetime import date
+
+import pytest
+
+from pipeline import fees, net, store
+from pipeline.fees import fix_precision, parse_rr, tcr
+from tests.helpers import ROOT
+
+FIX = ROOT / "tests" / "fixtures"
+RR = FIX / "rr"
+
+
+def read(p):
+    return p.read_bytes()
+
+
+def _header(name):
+    return RR.joinpath(f"{name}.tsv").read_text(encoding="utf-8").splitlines()[0].split("\t")
+
+
+def cls_of(ticker):
+    rows = list(csv.DictReader((RR / "scn.tsv").open(encoding="utf-8"), delimiter="\t"))
+    return next(r["classid"] for r in rows if r["ticker"] == ticker)
+
+
+def by_class(rows, class_id):
+    return next(r for r in rows if r["class_id"] == class_id)
+
+
+def only(rows):
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def fact(tag, value, adsh="A1", series="S1", cls="C1", measure="", qtrs=0, uom="pure", ddate="20251231", document="Doc"):
+    dims = f"Class={cls};DocumentInformationDocument={document};" + (f"PerformanceMeasure={measure};" if measure else "")
+    return {"adsh": adsh, "tag": tag, "version": "oef/2024q3", "ddate": ddate, "qtrs": str(qtrs), "uom": uom, "series": series,
+            "class": cls, "measure": measure, "document": document, "otherdims": dims, "value": repr(value)}
+
+
+def txt(tag, value, adsh="A1", series="S1", cls="C1", ddate="20251231", document="Doc"):
+    return {"adsh": adsh, "tag": tag, "version": "oef/2024q3", "ddate": ddate, "qtrs": "0", "series": series, "class": cls,
+            "document": document, "otherdims": f"Class={cls};", "value": value}
+
+
+def sub(adsh="A1", filed="2026-04-01", cik="111", instance="inst_htm.xml"):
+    return {"adsh": adsh, "cik": cik, "name": "TEST TRUST", "form": "485BPOS", "filed": filed.replace("-", ""), "instance": instance}
+
+
+def scn_row(adsh="A1", series="S1", cls="C1", ticker="TSTX", seriesname="Test Fund", classname="Class A"):
+    return {"adsh": adsh, "seriesid": series, "seriesname": seriesname, "classid": cls, "classname": classname, "ticker": ticker}
+
+
+def _write_tsv(folder, name, rows):
+    header = _header(name)
+    with (folder / f"{name}.tsv").open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter="\t", lineterminator="\n", quoting=csv.QUOTE_NONE, escapechar="\\")
+        w.writerow(header)
+        for r in rows:
+            w.writerow([r.get(h, "") for h in header])
+
+
+def write_rr(tmp_path, num=None, txt=None, scn=None, sub=None):
+    folder = tmp_path / "rr"
+    folder.mkdir(exist_ok=True)
+    _write_tsv(folder, "num", num or [])
+    _write_tsv(folder, "txt", txt or [])
+    _write_tsv(folder, "scn", scn if scn is not None else [scn_row()])
+    _write_tsv(folder, "sub", sub if sub is not None else [globals()["sub"]()])
+    return folder
+
+
+# ---- the brief's tests -------------------------------------------------
+
+def test_real_ais():
+    fees_, _, names = parse_rr(RR)
+    r = by_class(fees_, cls_of("AIS"))
+    assert (r["gross"], r["net"], r["turnover"]) == (0.0075, 0.0075, 0.08)
+
+
+def test_net_defaults_to_gross(tmp_path):
+    r = only(parse_rr(write_rr(tmp_path, num=[fact("ExpensesOverAssets", 0.0050)]))[0])
+    assert r["net"] == 0.0050 and r["waiver"] is None
+
+
+def test_waiver_and_end_date(tmp_path):
+    folder = write_rr(tmp_path, num=[fact("ExpensesOverAssets", .0165), fact("NetExpensesOverAssets", .0091),
+                                     fact("FeeWaiverOrReimbursementOverAssets", -.0074)],
+                      txt=[txt("FeeWaiverOrReimbursementOverAssetsDateOfTermination", "2027-02-28")])
+    r = only(parse_rr(folder)[0])
+    assert (r["gross"], r["net"], r["waiver"], r["waiver_end"]) == (.0165, .0091, .0074, "2027-02-28")
+
+
+def test_newest_filing_wins(tmp_path):
+    folder = write_rr(tmp_path, num=[fact("ExpensesOverAssets", .0060, adsh="A1"), fact("ExpensesOverAssets", .0058, adsh="A2")],
+                      sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01")])
+    assert only(parse_rr(folder)[0])["gross"] == .0058
+
+
+def test_precision_fix_fxaix():
+    row = {"class_id": cls_of("FXAIX"), "gross": 0.0001, "net": 0.0001}
+    assert fix_precision(row, read(FIX / "fxaix_instance.xml"))["gross"] == pytest.approx(0.00015)
+
+
+def test_tcr():
+    assert tcr(0.10, 0.09) == pytest.approx(0.0090909, rel=1e-4)
+
+
+# ---- more parse_rr -----------------------------------------------------
+
+def test_real_rows_and_names():
+    fees_, _, names = parse_rr(RR)
+    v = by_class(fees_, cls_of("VTSAX"))
+    assert (v["gross"], v["net"], v["b12"], v["ex10"]) == (0.0004, 0.0004, 0.0, 4.0)
+    assert v["url"] == "https://www.sec.gov/Archives/edgar/data/36405/000003640526000181/" and v["filed"] == "2026-04-28"
+    assert v["series_id"] == "S000002848"
+    g = by_class(fees_, cls_of("GFIRX"))
+    assert (g["gross"], g["net"], g["waiver"], g["aff"]) == (0.0165, 0.0091, 0.0074, 0.0023)
+    a = by_class(fees_, cls_of("AGTHX"))
+    assert a["deferred_load"] == 0.01 and a["b12"] == 0.0024
+    assert by_class(fees_, cls_of("FXAIX"))["turnover"] == 0.03
+    assert names[cls_of("VTI")] == "Vanguard Total Stock Market Index Fund — ETF Shares"
+
+
+def test_returns_years_1_5_10_and_after_tax_excludes_sales():
+    _, rets, _ = parse_rr(RR)
+    vti = {r["years"]: r for r in rets if r["class_id"] == cls_of("VTI")}
+    assert set(vti) == {1, 5, 10}
+    assert (vti[1]["before_tax"], vti[5]["before_tax"], vti[10]["before_tax"]) == (0.1714, 0.1308, 0.1425)
+    assert (vti[1]["after_dist"], vti[5]["after_dist"], vti[10]["after_dist"]) == (0.1679, 0.1269, 0.1378)
+    assert vti[1]["filed"] == "2026-04-28"
+    vtsax = {r["years"]: r for r in rets if r["class_id"] == cls_of("VTSAX")}
+    assert vtsax[10]["before_tax"] == 0.1424 and vtsax[10]["after_dist"] == 0.1378
+    assert not any(r["years"] not in (1, 5, 10) for r in rets)  # 208 quarters (inception) is not a year row
+
+
+def test_only_sales_member_leaves_after_dist_unknown(tmp_path):
+    num = [fact("AvgAnnlRtrPct", .10, qtrs=4), fact("AvgAnnlRtrPct", .05, qtrs=4, measure="AfterTaxesOnDistributionsAndSales")]
+    r = only(parse_rr(write_rr(tmp_path, num=num))[1])
+    assert (r["years"], r["before_tax"], r["after_dist"]) == (1, .10, None)
+    num.append(fact("AvgAnnlRtrPct", .09, qtrs=4, measure="AfterTaxesOnDistributions"))
+    r = only(parse_rr(write_rr(tmp_path, num=num))[1])
+    assert (r["before_tax"], r["after_dist"]) == (.10, .09)
+
+
+def test_oef_has_no_market_price_as_before_tax(tmp_path):
+    num = [fact("AvgAnnlRtrPct", .20, qtrs=20, measure="BasedonMarketPrice")]
+    assert parse_rr(write_rr(tmp_path, num=num))[1] == []
+
+
+def test_unknown_stays_none(tmp_path):
+    r = only(parse_rr(write_rr(tmp_path, num=[fact("ExpensesOverAssets", .01)]))[0])
+    assert r["waiver"] is None and r["b12"] is None and r["turnover"] is None and r["front_load"] is None and r["ex10"] is None
+
+
+def test_waiver_without_net_does_not_invent_net(tmp_path):
+    num = [fact("ExpensesOverAssets", .0165), fact("FeeWaiverOrReimbursementOverAssets", -.0074)]
+    r = only(parse_rr(write_rr(tmp_path, num=num))[0])
+    assert r["gross"] == .0165 and r["net"] is None and r["waiver"] == .0074
+
+
+def test_instance_fee_facts_fxaix():
+    rows = fees.instance_fee_facts(read(FIX / "fxaix_instance.xml"))
+    r = by_class(rows, "C000100045")
+    assert (r["gross"], r["net"], r["b12"], r["turnover"], r["ex10"]) == (0.00015, 0.00015, 0.0, 0.03, 2.0)
+    assert r["series_id"] == "S000006027"
+
+
+def test_precision_fix_leaves_normal_values():
+    row = {"class_id": "C000100045", "gross": 0.0045, "net": 0.0045}
+    assert fix_precision(row, read(FIX / "fxaix_instance.xml")) == row
+    other = {"class_id": "C999", "gross": 0.0001, "net": 0.0001}
+    assert fix_precision(other, read(FIX / "fxaix_instance.xml")) == other
+
+
+# ---- refresh_monthly ---------------------------------------------------
+
+BASE = "https://www.sec.gov/files/dera/data/mutual-fund-prospectus-risk/return-summary-data-sets/"
+
+
+def make_zip(tmp_path, name, **kw):
+    folder = write_rr(tmp_path / name, **kw) if (tmp_path / name).exists() else None
+    if folder is None:
+        (tmp_path / name).mkdir()
+        folder = write_rr(tmp_path / name, **kw)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for t in ("sub", "num", "txt", "scn", "tag"):
+            p = folder / f"{t}.tsv" if (folder / f"{t}.tsv").exists() else RR / "tag.tsv"
+            z.write(p, f"{t}.tsv")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def conn(tmp_path):
+    c = store.connect(str(tmp_path / "lib.db"))
+    c.executemany("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, name, asset, src) VALUES (?,?,?,?,?,?,?,?)",
+                  [("TSTX", "S1", "C1", "111", "mf", None, None, "sec_mf"),
+                   ("SPY", "C:884394", "X:SPY", "884394", "etf", "SPDR S&P 500 ETF Trust", None, "override")])
+    return c
+
+
+def stub(monkeypatch, zips, extra=None):
+    asked = []
+
+    def fake_get(url, **kw):
+        asked.append(url)
+        if url in zips:
+            return zips[url]
+        if extra and url in extra:
+            v = extra[url]
+            if isinstance(v, Exception):
+                raise v
+            return v
+        raise net.FetchError(404, url)
+
+    monkeypatch.setattr(net, "get", fake_get)
+    monkeypatch.setattr(fees, "_today", lambda: date(2026, 12, 19))
+    return asked
+
+
+NO_OVR = {"funds": {}}
+
+
+def test_monthly_sets_rr_loaded_to_newest_loaded_month(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-09")
+    z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060), fact("AvgAnnlRtrPct", .1, qtrs=4)])
+    z11 = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055), fact("AvgAnnlRtrPct", .2, qtrs=4)],
+                   sub=[sub("A1", filed="2026-11-20")])
+    asked = stub(monkeypatch, {BASE + "2026-10_rr1.zip": z, BASE + "2026-11_rr1.zip": z11})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert asked == [BASE + "2026-10_rr1.zip", BASE + "2026-11_rr1.zip", BASE + "2026-12_rr1.zip"]  # December is not out yet
+    assert store.get_meta(conn, "rr_loaded") == "2026-11"
+    row = conn.execute("SELECT gross, net, filed, src, url FROM fees WHERE class_id='C1'").fetchone()
+    assert row == (0.0055, 0.0055, "2026-11-20", "sec_rr", "https://www.sec.gov/Archives/edgar/data/111/A1/")
+    assert conn.execute("SELECT before_tax FROM returns WHERE class_id='C1' AND years=1").fetchone() == (0.2,)
+    assert conn.execute("SELECT name FROM tickers WHERE ticker='TSTX'").fetchone() == ("Test Fund — Class A",)
+    assert out["months"] == ["2026-10", "2026-11"] and out["fees"] == 2
+
+
+def test_monthly_older_filing_does_not_replace_newer(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .004, .004, '2026-12-01', 'sec_xbrl')")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert conn.execute("SELECT gross, src FROM fees WHERE class_id='C1'").fetchone() == (.004, "sec_xbrl")
+
+
+def test_monthly_first_run_starts_18_months_back_and_all_404_leaves_meta(tmp_path, monkeypatch, conn):
+    asked = stub(monkeypatch, {})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert asked[0] == BASE + "2025-06_rr1.zip" and asked[-1] == BASE + "2026-12_rr1.zip" and len(asked) == 19
+    assert store.get_meta(conn, "rr_loaded") is None
+
+
+def test_monthly_404_gap_in_the_middle_is_skipped(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-08")
+    z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)])
+    stub(monkeypatch, {BASE + "2026-10_rr1.zip": z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert store.get_meta(conn, "rr_loaded") == "2026-10"
+    assert conn.execute("SELECT gross FROM fees WHERE class_id='C1'").fetchone() == (0.006,)
+
+
+def test_monthly_server_error_stops_and_keeps_progress(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-08")
+    z = make_zip(tmp_path, "m09", num=[fact("ExpensesOverAssets", .0060)])
+    stub(monkeypatch, {BASE + "2026-09_rr1.zip": z}, extra={BASE + "2026-10_rr1.zip": net.FetchError(503, "u")})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert store.get_meta(conn, "rr_loaded") == "2026-09" and out["error"]
+
+
+def test_monthly_overrides_applied_last(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
+    ovr = {"funds": {"SPY": {"kind": "etf", "series_key": "C:884394", "cik": "884394", "name": "SPDR S&P 500 ETF Trust",
+                             "fees": {"gross": 0.000945, "net": 0.000945}, "src": "https://x/spy", "checked": "2026-12-19"},
+                     "CCLFX": {"kind": "mf", "series_key": "S1", "class_id": "C1", "cik": "111", "name": "X",
+                               "fees": {"gross": 0.02, "net": 0.02, "int_borrow": 0.005}, "src": "https://x/c", "checked": "2026-12-19"}}}
+    monkeypatch.setattr(fees, "_load_overrides", lambda: ovr)
+    fees.refresh_monthly(conn)
+    spy = conn.execute("SELECT gross, net, waiver, turnover, int_borrow, src FROM fees WHERE class_id='X:SPY'").fetchone()
+    assert spy == (0.000945, 0.000945, None, None, None, "override")
+    c1 = conn.execute("SELECT gross, int_borrow, src FROM fees WHERE class_id='C1'").fetchone()
+    assert c1 == (0.02, 0.005, "override")  # the SEC row loaded a moment ago is replaced
+    assert conn.execute("SELECT name FROM tickers WHERE ticker='SPY'").fetchone() == ("SPDR S&P 500 ETF Trust",)
+
+
+def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "p.db"))
+    store.set_meta(c, "rr_loaded", "2026-10")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000100045"),
+                                       fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000999999")],
+                 scn=[scn_row(series="S000006027", cls="C000100045"), scn_row(series="S000006027", cls="C000999999", ticker="ZZZ")])
+    inst = "https://www.sec.gov/Archives/edgar/data/111/A1/inst_htm.xml"
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z}, extra={inst: read(FIX / "fxaix_instance.xml")})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(c)
+    assert c.execute("SELECT gross, net FROM fees WHERE class_id='C000100045'").fetchone() == (pytest.approx(0.00015), pytest.approx(0.00015))
+    # the other class is not in that instance: the data-set value stays
+    assert c.execute("SELECT gross FROM fees WHERE class_id='C000999999'").fetchone() == (0.0001,)
+
+
+def test_monthly_instance_fetch_failure_keeps_dataset_value(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "p.db"))
+    store.set_meta(c, "rr_loaded", "2026-10")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001)])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z},
+         extra={"https://www.sec.gov/Archives/edgar/data/111/A1/inst_htm.xml": net.FetchError(500, "u")})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(c)
+    assert c.execute("SELECT gross FROM fees WHERE class_id='C1'").fetchone() == (0.0001,)
+
+
+# ---- refresh_daily -----------------------------------------------------
+
+IDX = """Description:           Daily Index of EDGAR Dissemination Feed by Form Type
+Last Data Received:    Dec 18, 2026
+ 
+Form Type   Company Name                                                  CIK
+      Date Filed  File Name
+---------------------------------------------------------------------------------------------------------------------------------------------
+485BPOS          BAD TRUST                                                     111         20261218    edgar/data/111/0000000111-26-000001.txt
+485BPOS          GOOD TRUST                                                    222         20261218    edgar/data/222/0000000222-26-000002.txt
+497              OTHER TRUST                                                   333         20261218    edgar/data/333/0000000333-26-000003.txt
+N-CSR            GOOD TRUST                                                    222         20261218    edgar/data/222/0000000222-26-000004.txt
+"""
+
+
+def test_daily_skips_a_bad_filing_and_keeps_going(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "d.db"))
+    c.executemany("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES (?,?,?,?,?,?)",
+                  [("BADX", "S000000111", "C000000111", "111", "mf", "sec_mf"),
+                   ("FXAIX", "S000006027", "C000100045", "222", "mf", "sec_mf"),
+                   ("DONE", "S000000333", "C000000333", "333", "mf", "sec_mf")])
+    c.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C000000333', .01, .01, '2026-01-01', 'sec_rr')")
+    folder222 = "https://www.sec.gov/Archives/edgar/data/222/000000022226000002/"
+    listing = json.dumps({"directory": {"item": [{"name": "0000000222-26-000002-index.htm"}, {"name": "d1.htm"},
+                                                  {"name": "fmr-20260429.xsd"}, {"name": "fmr20260429_htm.xml"}]}}).encode()
+    asked = stub(monkeypatch, {},
+                 extra={"https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261218.idx": IDX.encode(),
+                        "https://www.sec.gov/Archives/edgar/data/111/000000011126000001/index.json": net.FetchError(500, "x"),
+                        folder222 + "index.json": listing,
+                        folder222 + "fmr20260429_htm.xml": read(FIX / "fxaix_instance.xml")})
+    n = fees.refresh_daily(c, date(2026, 12, 18))
+    assert n == 1
+    row = c.execute("SELECT gross, net, turnover, src, filed, url FROM fees WHERE class_id='C000100045'").fetchone()
+    assert row == (0.00015, 0.00015, 0.03, "sec_xbrl", "2026-12-18", folder222)
+    assert not any("/333/" in u for u in asked)  # CIK 333 has fees for every class: not fetched
+    assert c.execute("SELECT COUNT(*) FROM fees").fetchone() == (2,)
+
+
+def test_daily_does_not_overwrite_existing_fee_rows(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "d.db"))
+    c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('FXAIX','S000006027','C000100045','222','mf','sec_mf')")
+    c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('NEWX','S000006027','C000777777','222','mf','sec_mf')")
+    c.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C000100045', .0005, .0005, '2026-10-01', 'sec_rr')")
+    folder222 = "https://www.sec.gov/Archives/edgar/data/222/000000022226000002/"
+    listing = json.dumps({"directory": {"item": [{"name": "x_htm.xml"}]}}).encode()
+    stub(monkeypatch, {}, extra={"https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261218.idx": IDX.encode(),
+                                 "https://www.sec.gov/Archives/edgar/data/111/000000011126000001/index.json": net.FetchError(404, "x"),
+                                 folder222 + "index.json": listing, folder222 + "x_htm.xml": read(FIX / "fxaix_instance.xml")})
+    assert fees.refresh_daily(c, date(2026, 12, 18)) == 0  # the instance only carries a class that already has fees
+    assert c.execute("SELECT gross, src FROM fees WHERE class_id='C000100045'").fetchone() == (.0005, "sec_rr")
+
+
+def test_daily_caps_at_200_filings(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "d.db"))
+    c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('AAAX','S1','C1','222','mf','sec_mf')")
+    lines = "\n".join(f"485BPOS          GOOD TRUST                                                    222         20261218    edgar/data/222/0000000222-26-{i:06d}.txt"
+                      for i in range(1, 251))
+    idx = IDX.split("485BPOS")[0] + lines + "\n"
+    asked = stub(monkeypatch, {}, extra={"https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261218.idx": idx.encode()})
+    assert fees.refresh_daily(c, date(2026, 12, 18)) == 0
+    assert sum(u.endswith("index.json") for u in asked) == 200
