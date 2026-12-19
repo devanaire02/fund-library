@@ -101,3 +101,58 @@ def test_other_sec_hosts_are_throttled_too(monkeypatch):
     for _ in range(3):
         net.get("https://efts.sec.gov/x")
     assert stamps[2] - stamps[0] >= 0.39
+
+
+class StreamResp:
+    """A response whose body comes in chunks; `fail_after` makes the read raise mid-stream."""
+
+    def __init__(self, status, chunks, fail_after=None):
+        self.status = status
+        self.headers = {}
+        self._chunks = list(chunks)
+        self._fail_after = fail_after
+        self._sent = 0
+
+    def read(self, n=-1):
+        if self._fail_after is not None and self._sent >= self._fail_after:
+            raise OSError("connection reset")
+        if not self._chunks:
+            return b""
+        self._sent += 1
+        return self._chunks.pop(0)
+
+    def close(self):
+        pass
+
+
+def test_download_streams_to_file(monkeypatch, tmp_path):
+    monkeypatch.setattr(net, "_open", lambda req, timeout: StreamResp(200, [b"abc", b"defg"]))
+    dest = tmp_path / "sub" / "f.zip"
+    assert net.download("https://api.gleif.org/x", dest) == 7
+    assert dest.read_bytes() == b"abcdefg"
+
+
+def test_download_deletes_partial_file_on_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
+    monkeypatch.setattr(net, "_open", lambda req, timeout: StreamResp(200, [b"abc", b"def"], fail_after=1))
+    dest = tmp_path / "f.zip"
+    with pytest.raises(net.FetchError):
+        net.download("https://api.gleif.org/x", dest)
+    assert not dest.exists()
+
+
+def test_download_404_not_retried_and_leaves_nothing(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: calls.append(1) or StreamResp(404, []))
+    dest = tmp_path / "f.zip"
+    with pytest.raises(net.FetchError) as e:
+        net.download("https://api.gleif.org/x", dest)
+    assert e.value.status == 404 and len(calls) == 1 and not dest.exists()
+
+
+def test_download_retries_a_503_then_succeeds(monkeypatch, tmp_path):
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
+    answers = [StreamResp(503, []), StreamResp(200, [b"ok"])]
+    monkeypatch.setattr(net, "_open", lambda req, timeout: answers.pop(0))
+    dest = tmp_path / "f.zip"
+    assert net.download("https://api.gleif.org/x", dest) == 2

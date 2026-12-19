@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -44,13 +45,18 @@ class FetchError(Exception):
 
 
 class _Resp:
-    def __init__(self, status: int, headers, body: bytes):
+    """A response whose body is read on demand: `read()` for all of it, `read(n)` for a chunk."""
+
+    def __init__(self, status: int, headers, raw):
         self.status = status
         self.headers = headers
-        self._body = body
+        self._raw = raw
 
-    def read(self) -> bytes:
-        return self._body
+    def read(self, n: int = -1) -> bytes:
+        return self._raw.read() if n < 0 else self._raw.read(n)
+
+    def close(self) -> None:
+        self._raw.close()
 
 
 def _sleep(seconds: float) -> None:
@@ -58,13 +64,21 @@ def _sleep(seconds: float) -> None:
 
 
 def _open(req: urllib.request.Request, timeout: int):
-    """Wrap urlopen. HTTP error statuses come back as responses, not raises."""
+    """Wrap urlopen. HTTP error statuses come back as responses, not raises. The caller closes it."""
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return _Resp(r.status, r.headers, r.read())
+        r = urllib.request.urlopen(req, timeout=timeout)
+        return _Resp(r.status, r.headers, r)
     except urllib.error.HTTPError as e:
-        body = e.read() if hasattr(e, "read") else b""
-        return _Resp(e.code, e.headers, body)
+        return _Resp(e.code, e.headers, e)
+
+
+def _close(resp) -> None:
+    close = getattr(resp, "close", None)
+    if close:
+        try:
+            close()
+        except OSError:
+            pass
 
 
 def _is_sec(host: str) -> bool:
@@ -121,11 +135,21 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None,
         else:
             last_status = resp.status
             if 200 <= resp.status < 300:
-                body = resp.read()
+                try:
+                    body = resp.read()
+                except (OSError, http.client.HTTPException):  # connection died mid-body: retry
+                    _close(resp)
+                    last_status = None
+                    if attempt == ATTEMPTS - 1:
+                        break
+                    _sleep(BACKOFF[attempt])
+                    continue
+                _close(resp)
                 enc = (resp.headers.get("Content-Encoding") or "").lower() if resp.headers else ""
                 if enc == "gzip" and body:
                     body = gzip.decompress(body)
                 return resp.status, resp.headers, body
+            _close(resp)
             if resp.status not in RETRY_STATUS:
                 raise FetchError(resp.status, url)
             wait = _retry_after(resp.headers)
@@ -152,3 +176,53 @@ def post_json(url: str, payload: Any, headers: dict | None = None) -> Any:
 
 def head(url: str) -> dict:
     return dict(request(url, method="HEAD")[1])
+
+
+CHUNK = 1 << 20  # 1 MiB
+
+
+def download(url: str, dest, *, headers: dict | None = None, timeout: int = 300) -> int:
+    """Stream a (large) body to `dest` without holding it in memory; returns bytes written.
+
+    Same User-Agent, throttle and retry rules as `request`. A failed attempt starts over;
+    on final failure the partial file is deleted and FetchError is raised.
+    """
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    host = urlparse(url).hostname or ""
+    hdrs = {"User-Agent": _user_agent(host), "Accept-Encoding": "identity"}
+    hdrs.update(headers or {})
+    last_status: int | None = None
+    try:
+        for attempt in range(ATTEMPTS):
+            _throttle(host)
+            wait = None
+            resp = None
+            try:
+                resp = _open(urllib.request.Request(url, headers=hdrs, method="GET"), timeout)
+                last_status = resp.status
+                if 200 <= resp.status < 300:
+                    written = 0
+                    with open(dest, "wb") as f:
+                        while True:
+                            chunk = resp.read(CHUNK)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            written += len(chunk)
+                    return written
+                if resp.status not in RETRY_STATUS:
+                    raise FetchError(resp.status, url)
+                wait = _retry_after(resp.headers)
+            except (OSError, http.client.HTTPException):
+                last_status = None
+            finally:
+                if resp is not None:
+                    _close(resp)
+            if attempt == ATTEMPTS - 1:
+                break
+            _sleep(wait if wait is not None else BACKOFF[attempt])
+        raise FetchError(last_status, url)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
