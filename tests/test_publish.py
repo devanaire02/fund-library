@@ -29,7 +29,8 @@ def test_unknown_fee_is_absent_not_zero(built_db, tmp_path):
     assert fees and all(v["g"] != 0 or v["g"] is None for v in fees.values())
 
 
-def test_manifest_shape(built_db, tmp_path):
+def test_manifest_shape(built_db, tmp_path, monkeypatch):
+    monkeypatch.delenv("GITHUB_RUN_NUMBER", raising=False)
     m = write_site(built_db, tmp_path, sources={"sec_nport": {"ok": True}})
     assert m["schema"] == 1 and set(m) >= {"version", "built", "sources", "counts"}
     assert json.loads((tmp_path / "manifest.json").read_text()) == m
