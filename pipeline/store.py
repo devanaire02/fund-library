@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS idmap(id TEXT PRIMARY KEY, figi TEXT, ticker TEXT, na
 CREATE TABLE IF NOT EXISTS securities(key TEXT PRIMARY KEY, name TEXT, ticker TEXT, figi TEXT, lei TEXT, cik TEXT, sic TEXT, sector TEXT,
   country TEXT, region TEXT, size TEXT, style TEXT, wikidata_checked TEXT);
 CREATE TABLE IF NOT EXISTS fresh(series_key TEXT PRIMARY KEY, asof TEXT, url TEXT, n INTEGER, payload TEXT, checked TEXT, accepted INTEGER, reason TEXT);
+CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);
+CREATE TABLE IF NOT EXISTS wikidata(key TEXT PRIMARY KEY, sector TEXT, checked TEXT);
 CREATE TABLE IF NOT EXISTS yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT);
 """
 

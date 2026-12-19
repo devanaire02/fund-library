@@ -40,12 +40,6 @@ WIKIDATA_URL = "https://query.wikidata.org/sparql?format=json&query="
 GLEIF_BATCH = 200
 WIKIDATA_BATCH = 150
 
-_EXTRA_SCHEMA = """
-CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);
-CREATE TABLE IF NOT EXISTS wikidata(key TEXT PRIMARY KEY, sector TEXT, checked TEXT);
-"""
-
-
 def _now() -> float:
     return time.monotonic()
 
@@ -54,13 +48,31 @@ def _today() -> str:
     return dt.date.today().isoformat()
 
 
-def _ensure(conn) -> None:
-    conn.executescript(_EXTRA_SCHEMA)
+REGIONS = ("north_america", "latin_america", "united_kingdom", "europe_developed", "europe_emerging",
+           "africa_middle_east", "japan", "australasia", "asia_developed", "asia_emerging", NOT_CLASSIFIED)
+
+
+def _check(name: str, data: dict) -> None:
+    """Refuse a data file that uses a sector or region key A.A.I. does not have."""
+    if name == "sic_sectors.json":
+        values = [r[2] for r in data["ranges"]]
+    elif name == "wikidata_industries.json":
+        values = list(data["map"].values())
+    elif name == "sector_fixes.json":
+        values = list(data["fixes"].values())
+    else:
+        values = None
+    if values is not None and (bad := set(values) - set(SECTORS)):
+        raise ValueError(f"{name}: unknown sector {sorted(bad)}")
+    if name == "regions.json" and (bad := set(data["regions"].values()) - set(REGIONS)):
+        raise ValueError(f"{name}: unknown region {sorted(bad)}")
 
 
 @functools.cache
 def _data(name: str) -> dict:
-    return json.loads((DATA / name).read_text(encoding="utf-8"))
+    data = json.loads((DATA / name).read_text(encoding="utf-8"))
+    _check(name, data)
+    return data
 
 
 def sector_for_sic(sic) -> str | None:
@@ -80,9 +92,15 @@ def region_for(country: str | None) -> str:
     return _data("regions.json")["regions"].get((country or "").strip().upper(), NOT_CLASSIFIED)
 
 
-def _fix_for(key: str, ticker: str | None) -> str | None:
+def _fix_for(key: str, ticker: str | None, us_listing: bool = True) -> str | None:
+    """A.A.I.'s fix: by issuer key always; by ticker only when the listing is a US one (or not known to be foreign)."""
     fixes = _data("sector_fixes.json")["fixes"]
-    return fixes.get(key) or (fixes.get(ticker.upper()) if ticker else None)
+    return fixes.get(key) or (fixes.get(ticker.upper()) if ticker and us_listing else None)
+
+
+def _is_us_listing(issuers: dict, key: str) -> bool:
+    info = issuers.get(key)
+    return not (info and info["listings"]) or _listing(info["listings"])[2]
 
 
 def _country(value) -> str | None:
@@ -130,17 +148,16 @@ def _top(counter: collections.Counter):
     return min(counter, key=lambda k: (-counter[k], k)) if counter else None
 
 
-def _listing(listings: collections.Counter) -> tuple[str | None, str | None]:
-    """(ticker, figi) of the preferred listing: a US one, one with a ticker, the most positions."""
+def _listing(listings: collections.Counter) -> tuple[str | None, str | None, bool]:
+    """(ticker, figi, is_us) of the preferred listing: a US one, one with a ticker, the most positions."""
     if not listings:
-        return None, None
+        return None, None, False
     us, ticker, figi = min(listings, key=lambda k: (not k[0], k[1] is None, -listings[k], k[1] or "", k[2] or ""))
-    return ticker, figi
+    return ticker, figi, us
 
 
 def build_securities(conn) -> int:
     """Upsert one row per issuer key from stock positions. Returns the number of rows written."""
-    _ensure(conn)
     issuers = _scan(conn)
     ciks: dict[str, str] = {}
     if any(_listing(i["listings"])[0] for i in issuers.values()):
@@ -151,13 +168,13 @@ def build_securities(conn) -> int:
             pass                                        # cik is only a convenience: try again next run
     rows = []
     for key, info in issuers.items():
-        ticker, figi = _listing(info["listings"])
+        ticker, figi, _ = _listing(info["listings"])
         lei = key if identify.LEI_RE.match(key) else None
         rows.append((key, _top(info["names"]), ticker, figi, lei, ciks.get(ticker.upper()) if ticker else None))
     with store.transaction(conn):
         conn.executemany(
             """INSERT INTO securities(key, name, ticker, figi, lei, cik) VALUES(?,?,?,?,?,?)
-               ON CONFLICT(key) DO UPDATE SET name = excluded.name,
+               ON CONFLICT(key) DO UPDATE SET name = COALESCE(excluded.name, securities.name),
                  ticker = COALESCE(excluded.ticker, securities.ticker),
                  figi = COALESCE(excluded.figi, securities.figi),
                  lei = COALESCE(excluded.lei, securities.lei),
@@ -173,7 +190,6 @@ def sic_refresh(conn, budget_s: int = 900) -> int:
     A code the SEC does not give (or a CIK it does not know) is stored as '' so it is not asked again.
     Returns how many securities were settled.
     """
-    _ensure(conn)
     todo = conn.execute("SELECT key, cik FROM securities WHERE cik IS NOT NULL AND cik != '' AND sic IS NULL "
                         "ORDER BY key").fetchall()
     start, done = _now(), 0
@@ -194,7 +210,6 @@ def sic_refresh(conn, budget_s: int = 900) -> int:
 
 def gleif_refresh(conn, budget_s: int = 600) -> int:
     """Look up the headquarters country of every security LEI not yet looked up. Returns LEIs settled."""
-    _ensure(conn)
     todo = [r[0] for r in conn.execute(
         "SELECT DISTINCT lei FROM securities WHERE lei IS NOT NULL AND lei NOT IN (SELECT lei FROM gleif) ORDER BY lei")]
     start, done = _now(), 0
@@ -241,13 +256,12 @@ def wikidata_refresh(conn, budget_s: int = 600) -> int:
 
     A security Wikidata does not know is still marked checked, so it is not asked again.
     """
-    _ensure(conn)
     issuers = _scan(conn)
     todo = []                                           # (key, [isin, ...])
     for key, ticker, sic in conn.execute(
             "SELECT key, ticker, sic FROM securities WHERE wikidata_checked IS NULL ORDER BY key").fetchall():
         isins = sorted(issuers.get(key, {}).get("isins", ()))[:3]
-        if isins and not _fix_for(key, ticker) and not sector_for_sic(sic):
+        if isins and not _fix_for(key, ticker, _is_us_listing(issuers, key)) and not sector_for_sic(sic):
             todo.append((key, isins))
     batches, current, size = [], [], 0
     for key, isins in todo:
@@ -287,13 +301,12 @@ def wikidata_refresh(conn, budget_s: int = 600) -> int:
 
 def assign(conn) -> None:
     """Set sector, country and region on every security from what is known. Safe to run again."""
-    _ensure(conn)
     issuers = _scan(conn)
     gleif = {lei: c for lei, c in conn.execute("SELECT lei, country FROM gleif") if c}
     wikidata = dict(conn.execute("SELECT key, sector FROM wikidata WHERE sector IS NOT NULL"))
     updates = []
     for key, ticker, lei, sic in conn.execute("SELECT key, ticker, lei, sic FROM securities").fetchall():
-        sector = _fix_for(key, ticker) or sector_for_sic(sic) or wikidata.get(key)
+        sector = _fix_for(key, ticker, _is_us_listing(issuers, key)) or sector_for_sic(sic) or wikidata.get(key)
         country = gleif.get(lei) if lei else None
         country = country or _top(issuers.get(key, {}).get("countries", collections.Counter()))
         updates.append((sector, country, region_for(country), key))

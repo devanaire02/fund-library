@@ -50,7 +50,6 @@ def add_idmap(db, id_, ticker, name, exch="US", figi=None):
 
 
 def set_gleif_country(db, lei, country):
-    classify._ensure(db)
     db.execute("INSERT OR REPLACE INTO gleif(lei, country, checked) VALUES(?,?,'2026-12-19')", (lei, country))
 
 
@@ -375,3 +374,70 @@ def test_regions_file():
         assert c in regions, c
     assert regions["IL"] == "africa_middle_east"
     assert set(regions.values()) >= REGIONS - {"not_classified"}
+
+
+# ---- fix round 1 ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code, want", [
+    ("1000", "basic_materials"), ("1040", "basic_materials"), ("1731", "industrials"), ("2800", "basic_materials"),
+    ("3310", "basic_materials"), ("3530", "industrials"), ("3720", "industrials"), ("3861", "technology"),
+    ("3944", "consumer_cyclical"), ("4011", "industrials"), ("4512", "industrials"), ("5211", "consumer_cyclical"),
+    ("5311", "consumer_cyclical"), ("5331", "consumer_defensive"), ("5399", "consumer_defensive"),
+    ("5812", "consumer_cyclical"), ("6311", "financials"), ("6770", "financials"), ("6900", "financials"),
+    ("7011", "consumer_cyclical"), ("7389", "industrials"), ("7490", "industrials"), ("7600", "industrials"),
+    ("7812", "communication"), ("7841", "communication"), ("8062", "healthcare"), ("8111", "industrials"),
+    ("8300", "industrials"), ("8742", "industrials"), ("1100", "energy"), ("6798", "real_estate")])
+def test_sic_spot_checks(code, want):
+    assert sector_for_sic(code) == want
+
+
+def test_sic_has_no_gap_of_ten_codes():
+    ranges = load_data("sic_sectors.json")["ranges"]
+    covered = lambda c: any(lo <= c <= hi for lo, hi, _ in ranges)
+    run = 0
+    for c in range(100, 9000):
+        run = 0 if covered(c) else run + 1
+        assert run < 10, f"no sector for the ten codes ending at {c:04d}"
+
+
+def test_ticker_fix_needs_a_us_listing(monkeypatch, db):
+    add_position(db, name="Some Foreign Co", isin="XS0000000010")
+    add_idmap(db, "XS0000000010", "V", "Some Foreign Co", exch="LN")        # a London line that shares a US ticker
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    build_securities(db)
+    assign(db)
+    assert sector_of(db, key_of_ticker(db, "V")) is None
+    db.execute("UPDATE idmap SET exch='US'")
+    build_securities(db)
+    assign(db)
+    assert sector_of(db, key_of_ticker(db, "V")) == "financials"
+
+
+def test_issuer_key_fix_applies_to_any_listing(db):
+    add_security(db, key="549300U41AUUVOAAOB37", ticker="XYZ")
+    assign(db)
+    assert sector_of(db, "549300U41AUUVOAAOB37") == "healthcare"
+
+
+def test_wba_fix():
+    assert load_data("sector_fixes.json")["fixes"]["WBA"] == "consumer_defensive"
+
+
+def test_build_keeps_name_when_new_name_is_none(monkeypatch, db):
+    add_security(db, key=GOOG_LEI, name="Alphabet Inc")
+    add_position(db, lei=GOOG_LEI, name=None, title=None)
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    build_securities(db)
+    assert field(db, GOOG_LEI, "name") == "Alphabet Inc"
+
+
+@pytest.mark.parametrize("name, mutate", [
+    ("sic_sectors.json", lambda d: d["ranges"].append([1, 2, "materials"])),
+    ("wikidata_industries.json", lambda d: d["map"].update(Q1="gold")),
+    ("sector_fixes.json", lambda d: d["fixes"].update(X="materials")),
+    ("regions.json", lambda d: d["regions"].update(ZZ="mars"))])
+def test_unknown_keys_in_data_files_are_refused(name, mutate):
+    data = copy.deepcopy(load_data(name))
+    mutate(data)
+    with pytest.raises(ValueError):
+        classify._check(name, data)
