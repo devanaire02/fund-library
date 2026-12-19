@@ -107,8 +107,9 @@ def _finish(vals: dict) -> dict:
     if deferred is None:
         deferred = vals.get("deferred_alt")
     waiver = vals.get("waiver")
-    waiver = abs(waiver) if waiver is not None else None
+    waiver = -waiver if waiver is not None else None  # filers file waivers negative: flip, so a recoupment (filed positive) is stored negative
     gross, net_ = vals.get("gross"), vals.get("net")
+    # A waiver filed with no net: net stays None (no derived net); net = gross only when no waiver was filed.
     if net_ is None and gross is not None and not waiver:
         net_, waiver = gross, None  # no waiver filed: you pay the gross ratio
     return {"gross": gross, "net": net_, "waiver": waiver, "waiver_end": vals.get("waiver_end"), "b12": vals.get("b12"),

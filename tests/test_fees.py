@@ -95,6 +95,12 @@ def test_waiver_and_end_date(tmp_path):
     assert (r["gross"], r["net"], r["waiver"], r["waiver_end"]) == (.0165, .0091, .0074, "2027-02-28")
 
 
+def test_recoupment_waiver_is_stored_negative(tmp_path):
+    num = [fact("ExpensesOverAssets", .0148), fact("NetExpensesOverAssets", .0150), fact("FeeWaiverOrReimbursementOverAssets", .0002)]
+    r = only(parse_rr(write_rr(tmp_path, num=num))[0])
+    assert (r["gross"], r["net"], r["waiver"]) == (.0148, .0150, -.0002)
+
+
 def test_newest_filing_wins(tmp_path):
     folder = write_rr(tmp_path, num=[fact("ExpensesOverAssets", .0060, adsh="A1"), fact("ExpensesOverAssets", .0058, adsh="A2")],
                       sub=[sub("A1", filed="2025-04-01"), sub("A2", filed="2026-04-01")])
