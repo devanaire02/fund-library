@@ -128,31 +128,29 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None,
         _throttle(host)
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         wait = None
+        resp = None
         try:
             resp = _open(req, timeout)
-        except (OSError, http.client.HTTPException):  # URLError, timeouts, SSL, truncated reads
-            last_status = None
-        else:
             last_status = resp.status
             if 200 <= resp.status < 300:
-                try:
-                    body = resp.read()
-                except (OSError, http.client.HTTPException):  # connection died mid-body: retry
-                    _close(resp)
-                    last_status = None
-                    if attempt == ATTEMPTS - 1:
-                        break
-                    _sleep(BACKOFF[attempt])
-                    continue
-                _close(resp)
+                body = resp.read()
                 enc = (resp.headers.get("Content-Encoding") or "").lower() if resp.headers else ""
-                if enc == "gzip" and body:
-                    body = gzip.decompress(body)
-                return resp.status, resp.headers, body
+                headers_out = resp.headers
+                status = resp.status
+            else:
+                if resp.status not in RETRY_STATUS:
+                    raise FetchError(resp.status, url)
+                wait = _retry_after(resp.headers)
+                body = None
+        except (OSError, http.client.HTTPException):  # URLError, timeouts, SSL, a body cut short
+            last_status = None
+            body = None
+        finally:
             _close(resp)
-            if resp.status not in RETRY_STATUS:
-                raise FetchError(resp.status, url)
-            wait = _retry_after(resp.headers)
+        if body is not None:
+            if enc == "gzip" and body:
+                body = gzip.decompress(body)
+            return status, headers_out, body
         if attempt == ATTEMPTS - 1:
             break
         _sleep(wait if wait is not None else BACKOFF[attempt])
@@ -181,6 +179,14 @@ def head(url: str) -> dict:
 CHUNK = 1 << 20  # 1 MiB
 
 
+def _content_length(headers) -> int | None:
+    try:
+        v = headers.get("Content-Length") if headers else None
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def download(url: str, dest, *, headers: dict | None = None, timeout: int = 300) -> int:
     """Stream a (large) body to `dest` without holding it in memory; returns bytes written.
 
@@ -202,6 +208,7 @@ def download(url: str, dest, *, headers: dict | None = None, timeout: int = 300)
                 resp = _open(urllib.request.Request(url, headers=hdrs, method="GET"), timeout)
                 last_status = resp.status
                 if 200 <= resp.status < 300:
+                    promised = _content_length(resp.headers)
                     written = 0
                     with open(dest, "wb") as f:
                         while True:
@@ -210,6 +217,8 @@ def download(url: str, dest, *, headers: dict | None = None, timeout: int = 300)
                                 break
                             f.write(chunk)
                             written += len(chunk)
+                    if promised is not None and written != promised:
+                        raise http.client.IncompleteRead(b"", promised - written)  # cut short: retry
                     return written
                 if resp.status not in RETRY_STATUS:
                     raise FetchError(resp.status, url)

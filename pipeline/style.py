@@ -170,7 +170,7 @@ def _annual_dei_shares(facts: dict) -> float | None:
     for rows in ((node or {}).get("units") or {}).values():
         for r in rows:
             if r.get("form") == "10-K" and r.get("fp") == "FY" and r.get("val") and r.get("end"):
-                key = (r["end"], r.get("filed") or "")
+                key = (r["end"], r.get("filed") or "", r["val"])  # a tie takes the largest value (dual-class issuers)
                 if best is None or key >= best[0]:
                     best = (key, r["val"])  # type: ignore[assignment]
     return best[1] if best and best[1] > 0 else None
@@ -213,6 +213,7 @@ def styles(table: dict[str, dict], bands: dict[str, str], weights: dict[str, flo
             g = [pct.get(k, {})[f] for f in GROWTH_FACTORS if f in pct.get(k, {})]
             if len(v) >= MIN_VALUE and len(g) >= MIN_GROWTH:
                 net_score[k] = sum(g) / len(g) - sum(v) / len(v)
+        # thirds are cut on the weight of the scored names in this band, not the whole band
         wt = {k: max(weights.get(k) or 0.0, 0.0) for k in net_score}
         total = sum(wt.values())
         before = 0.0
@@ -296,6 +297,7 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     sizes.update(us_band)                     # a name in both markets takes its US band
     placed = [k for (k,) in conn.execute("SELECT key FROM securities") if k in sizes]
     with store.transaction(conn):
+        conn.execute("UPDATE securities SET size = NULL, style = NULL")   # nothing keeps a stale grid position
         conn.executemany("UPDATE securities SET size = ?, style = ? WHERE key = ?",
                          [(sizes[k], us_style.get(k), k) for k in placed])
         store.set_meta(conn, "style_month", month)

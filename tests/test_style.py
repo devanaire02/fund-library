@@ -141,8 +141,8 @@ def _db(tmp_path):
         conn.execute("INSERT INTO positions(series_key,n,name,lei,pct,value_usd,balance,unit,asset_cat) VALUES (?,?,?,?,?,?,?,?,?)",
                      (series, n, f"Name {n}", lei, pct, value, bal, unit, cat))
 
-    pos("S_US", 1, LEIS[0], 0.50, 20000, 100)      # price 200
-    pos("S_US", 2, LEIS[1], 0.30, 5000, 100)
+    pos("S_US", 1, LEIS[0], 0.60, 20000, 100)      # price 200
+    pos("S_US", 2, LEIS[1], 0.20, 5000, 100)
     pos("S_US", 3, LEIS[2], 0.19, 1000, 100)
     pos("S_US", 4, LEIS[3], -0.05, 1, 1, cat="DE")  # a short derivative: never counted
     pos("S_XUS", 1, LEIS[4], 0.60, 900, 10)
@@ -155,8 +155,8 @@ def _fake_download(calls):
     def fake(url, dest, **kw):
         calls.append(url)
         with zipfile.ZipFile(dest, "w") as z:
-            z.writestr("CIK0000000001.json", json.dumps(full_facts([1, 2, 3, 4], [10, 20, 30, 40], [5, 6, 7, 8], [2, 3, 4, 5], 10, [0.1] * 4)))
-            z.writestr("CIK0000000002.json", json.dumps(full_facts([4, 3, 2, 1], [40, 30, 20, 10], [8, 7, 6, 5], [5, 4, 3, 2], 10, [0.5] * 4)))
+            z.writestr("CIK0000000001.json", json.dumps(full_facts([4, 4, 4, 4.5], [40, 40, 40, 45], [8, 8, 8, 9], [5, 5, 5, 6], 10, [0.5] * 4)))
+            z.writestr("CIK0000000002.json", json.dumps(full_facts([0.1, 0.2, 0.5, 1], [10, 20, 30, 40], [1, 2, 3, 4], [1, 2, 3, 4], 10, [0.1] * 4)))
             z.writestr("CIK0000000099.json", "{}")
         return dest.stat().st_size
     return fake
@@ -169,7 +169,7 @@ def test_refresh_writes_size_and_style_and_skips_second_call(tmp_path, monkeypat
     out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
     rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
     assert rows[LEIS[0]][0] == "L" and rows[LEIS[1]][0] == "L" and rows[LEIS[2]][0] in ("M", "S")
-    assert rows[LEIS[0]][1] in ("V", "B", "G") and rows[LEIS[1]][1] in ("V", "B", "G")
+    assert rows[LEIS[0]][1] == "V" and rows[LEIS[1]][1] == "G"          # cheap and slow vs pricey and fast
     assert rows[LEIS[2]][1] is None and rows[LEIS[3]] == (None, None)   # no cik: size only; short: untouched
     assert rows[LEIS[4]] == ("L", None)                                 # non-US: size only, from its own universe
     assert store.get_meta(conn, "style_month") == "2026-12"
@@ -200,3 +200,17 @@ def test_refresh_failure_leaves_month_unset_and_cleans_up(tmp_path, monkeypatch)
         style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
     assert store.get_meta(conn, "style_month") is None
     assert not list((tmp_path / "tmp").glob("*.zip"))
+
+
+def test_refresh_clears_stale_grid_positions(tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    conn.execute("INSERT INTO securities(key, name, size, style) VALUES ('GONE','gone','L','G')")
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert conn.execute("SELECT size, style FROM securities WHERE key='GONE'").fetchone() == (None, None)
+
+
+def test_dual_class_share_tie_takes_largest():
+    facts = full_facts([1] * 4, [100] * 4, [50] * 4, [20] * 4, 10)
+    facts["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"].append(_inst("2026-10-20", 40))
+    assert factor_table(facts, price=5.0)["sp"] == pytest.approx(100 / 40 / 5)
