@@ -1,0 +1,34 @@
+{
+ "head": {
+  "vars": [
+   "c",
+   "cLabel",
+   "ind",
+   "indLabel"
+  ]
+ },
+ "results": {
+  "bindings": [
+   {
+    "c": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q53268"
+    },
+    "ind": {
+     "type": "uri",
+     "value": "http://www.wikidata.org/entity/Q190117"
+    },
+    "cLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "Toyota"
+    },
+    "indLabel": {
+     "xml:lang": "en",
+     "type": "literal",
+     "value": "automotive industry"
+    }
+   }
+  ]
+ }
+}

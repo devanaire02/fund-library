@@ -1,0 +1,187 @@
+{
+ "ticker": "ARTY",
+ "name": "iShares Future AI & Tech ETF",
+ "page_url": "https://tickerinside.com/etf/arty/",
+ "cite_as": "TickerInside, iShares Future AI & Tech ETF (ARTY), holdings from the issuer's file of 2026-12-17, https://tickerinside.com/etf/arty/, CC BY 4.0",
+ "cite_html": "<a href=\"https://tickerinside.com/etf/arty/\">TickerInside</a> (https://tickerinside.com/etf/arty/)",
+ "identifiers": {
+  "asset_type": "etf",
+  "exchange": "NYSE Arca",
+  "composite_figi": "BBG00L9G3TC8",
+  "share_class_figi": "BBG00L9G3V33",
+  "cik": "0001100663",
+  "series_id": "S000062201",
+  "class_id": "C000201209"
+ },
+ "source_layer": "issuer",
+ "category": {
+  "id": "technology",
+  "label": "Technology",
+  "group": "sector-equity",
+  "group_label": "Sector stocks",
+  "asset_class": "equity",
+  "rule": "In its file of 2026-12-17, 84% of its stocks whose sector is known are technology companies, each in the sector the site gives that company.",
+  "basis": "holdings",
+  "as_of": "2026-12-17",
+  "facets": {
+   "region": "global",
+   "size": "large",
+   "style": "growth",
+   "sector": "technology",
+   "top_sectors": [
+    "technology",
+    "communication_services"
+   ]
+  },
+  "measured": {
+   "us_share": 0.7,
+   "emerging_share": 0.214,
+   "size_place": 0.54,
+   "growth_share": 0.794,
+   "growth_share_market": 0.508,
+   "top_sector_share": 0.84,
+   "country_cover": 1.0,
+   "sector_cover": 0.883,
+   "stocks": 50
+  },
+  "method": "https://tickerinside.com/etf/category/"
+ },
+ "as_of": "2026-12-18",
+ "holdings_as_of": "2026-12-17",
+ "expense_ratio": 0.47,
+ "expense_ratio_gross": 0.47,
+ "expense_ratio_source": "sec_filing",
+ "expense_ratio_as_of": "2026-07-27",
+ "expense_ratio_filing_url": "https://www.sec.gov/Archives/edgar/data/1100663/000119312526318131/",
+ "yield": 0.07,
+ "aum_b": 3.3,
+ "aum_source": "market_data",
+ "aum_date": "2026-12-19",
+ "etf_class_net_assets_b": null,
+ "etf_class_net_assets_as_of": null,
+ "positions": 50,
+ "breakdown": {
+  "sectors_pct": {
+   "technology": 73.4222,
+   "communication_services": 5.7739,
+   "industrials": 4.2863,
+   "utilities": 1.6216,
+   "real_estate": 1.341,
+   "health_care": 0.961
+  },
+  "no_sector_pct": 11.5347,
+  "sector_coverage_pct": 88.3,
+  "sectors_stated": true,
+  "other_funds_pct": 0.0,
+  "mega_cap_tech_pct": 11.7663,
+  "top10_us_companies_pct": 14.882,
+  "countries_pct": {
+   "US": 69.2621,
+   "TW": 15.6268,
+   "KR": 4.7348,
+   "FR": 3.0777,
+   "CA": 1.9752,
+   "JP": 1.9003,
+   "AU": 1.0498,
+   "AE": 0.7967,
+   "IL": 0.5173
+  },
+  "no_country_pct": 0.0,
+  "answer": "In its iShares file of 2026-12-17, ARTY is 73.4% technology, 5.8% communication services and 4.3% industrials by sector (no sector found for 11.5%), with 11.8% in mega-cap tech and 14.9% in the ten largest US companies by market value. By country, 69.3% of ARTY is in the United States, 15.6% in Taiwan, 4.7% in South Korea and 3.1% in France.",
+  "method": "https://tickerinside.com/how-the-numbers-are-produced/#sectors"
+ },
+ "vol": 33.2,
+ "beta": 1.81,
+ "mdd3": -32.8,
+ "r1": 37.2,
+ "r3": 92.2,
+ "r5": 59.2,
+ "last_close": 56.95,
+ "last_close_date": "2026-12-17",
+ "day_change_pct": 6.55,
+ "high_52w": 81.24,
+ "low_52w": 44.2,
+ "currency": "USD",
+ "holdings": {
+  "AVGO": 5.7714,
+  "AMD": 5.5989,
+  "MU": 4.4693,
+  "2330.TW": 4.3066,
+  "ORCL": 4.1706,
+  "MRVL": 4.1489,
+  "3443.TW": 3.8093,
+  "IBM": 3.4852,
+  "ANET": 3.4262,
+  "PLTR": 3.3835,
+  "NVDA": 3.2545,
+  "SPCX": 3.1158,
+  "CRWV": 3.0282,
+  "MSFT": 2.7403,
+  "035420.KR": 2.6581,
+  "SMCI": 2.618,
+  "3661.TW": 2.6019,
+  "ACN": 2.3594,
+  "STX": 2.1073,
+  "WDC": 2.0815,
+  "000660.KR": 2.0766,
+  "SU.FR": 2.0131,
+  "6857.JP": 1.9003,
+  "SNOW": 1.7036,
+  "CEG": 1.6216
+ },
+ "weekly": [
+  0.0085,
+  -0.049,
+  0.0116,
+  -0.0099,
+  0.0064,
+  -0.0033,
+  0.0255,
+  -0.0015
+ ],
+ "weeks_end": "2026-12-18",
+ "flows": {
+  "date": "2026-12-17",
+  "flow_usd": null,
+  "flow_pct_of_assets": null,
+  "previous_close": "2026-12-16",
+  "status": "not_measured",
+  "last_closes": {
+   "from": "2026-12-10",
+   "to": "2026-12-17",
+   "closes": 5,
+   "measured": 3,
+   "net_usd": -344708803
+  },
+  "series": [
+   [
+    "2026-12-10",
+    0
+   ],
+   [
+    "2026-12-14",
+    0
+   ],
+   [
+    "2026-12-15",
+    -344708803
+   ],
+   [
+    "2026-12-16",
+    null
+   ],
+   [
+    "2026-12-17",
+    null
+   ]
+  ],
+  "text": "ARTY's flow on the close of Thursday, December 17, 2026 is not measured: the two measures of it, from its holdings, disagreed, as they do on a rebalance or a corporate action. Over its last 5 closes, a net outflow of $345 million, 3 of them measured.",
+  "page_url": "https://tickerinside.com/etf-flows/",
+  "method_url": "https://tickerinside.com/how-the-numbers-are-produced/#etf-flows",
+  "license": "TickerInside history terms",
+  "terms": "https://tickerinside.com/legal/#history"
+ },
+ "license": "CC BY 4.0",
+ "attribution": "Credit TickerInside with a link to the page the figure comes from (cite_as gives it) wherever the medium allows a link, and by name where it does not. How you mark the link is up to you.",
+ "source": "https://tickerinside.com/how-the-numbers-are-produced/"
+}
