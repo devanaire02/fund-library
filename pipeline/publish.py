@@ -24,6 +24,9 @@ ATTRIBUTION = "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0"
 FEE_KEYS = (("g", "gross"), ("n", "net"), ("wv", "waiver"), ("we", "waiver_end"), ("b1", "b12"), ("af", "aff"),
             ("fl", "front_load"), ("dl", "deferred_load"), ("to", "turnover"), ("x10", "ex10"), ("ib", "int_borrow"),
             ("d", "filed"), ("url", "url"), ("src", "src"))
+# our own id shapes: series, class, X:/U:/C: keys, FIGI, LEI. A window of one of these can equal a CUSIP by chance,
+# so they are compared whole instead of scanned.
+_OWN = re.compile(r"^(?:[SC]\d{9}|C:\d+|X:[A-Z0-9.\-]+|U:\S+:\d+|BBG[A-Z0-9]{9}|[A-Z0-9]{18}\d{2})$")
 _RUN = re.compile(r"\S{9,}")      # only a stretch of 9+ characters can hold a CUSIP, so most names skip the window scan
 
 
@@ -49,6 +52,8 @@ class Banned:
                 self.nine.add(isin[2:11])
 
     def in_text(self, text: str) -> bool:
+        if _OWN.match(text):
+            return text.upper() in self.nine or text.upper() in self.twelve
         for run in _RUN.findall(text.upper()):
             n = len(run)
             if self.nine and any(run[i:i + 9] in self.nine for i in range(n - 8)):

@@ -123,3 +123,21 @@ def test_identifier_in_a_ticker_name_raises(built_db, tmp_path):
     built_db.execute("UPDATE tickers SET name = ? WHERE ticker = 'VTI'", (f"Total {cusip} Fund",))
     with pytest.raises(ValueError):
         write_site(built_db, tmp_path, sources={})
+
+
+def test_own_ids_are_compared_whole_not_scanned(built_db, tmp_path, monkeypatch):
+    cls = "C000007800"
+    built_db.execute("INSERT OR REPLACE INTO tickers(ticker, series_key, class_id, kind, name) VALUES ('ZZZ','S000007800',?, 'mf','Zed')", (cls,))
+    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007800')")
+    _with_extra(monkeypatch, [("S000007800", {"s": "S000007800", "n": "Zed", "pos": [{"k": "BBG000B9XRY4", "t": "ZZZ"}],
+                                              "fof": [{"s": "S000007800", "w": 0.1}]})])
+    m = write_site(built_db, tmp_path, sources={})
+    assert json.loads((tmp_path / "tickers.json").read_text())["ZZZ"]["c"] == cls
+    assert (tmp_path / "h" / "S000007800.json").exists() and m["counts"]["dropped"] == 0
+
+
+def test_a_name_holding_the_cusip_is_still_caught(built_db, tmp_path, monkeypatch):
+    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007800')")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Fund 000007800 B", "pos": []}),
+                              ("S999999998", {"s": "S999999998", "n": "000007800", "pos": []})])   # equal as a whole value
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 2

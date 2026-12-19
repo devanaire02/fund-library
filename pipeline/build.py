@@ -42,10 +42,12 @@ class Run:
         self.conn, self.today = conn, today
         self.failed: set[str] = set()
         self.skipped_tiingo = False
+        self.ran: set[str] = set()       # sources whose steps ran in this invocation
 
     def guard(self, step: str, fn, *args, **kw):
         """Run one part of a step; on any failure warn, mark its source and return None."""
         try:
+            self.ran.add(SOURCE_OF[step])
             return fn(*args, **kw)
         except Exception as e:
             _warn(step, e)
@@ -81,6 +83,12 @@ def step_bulk(run: Run, cold: bool) -> None:
         dest.unlink(missing_ok=True)
 
 
+def step_identify(run: Run) -> None:
+    out = identify.run(run.conn, budget_s=1200)
+    if isinstance(out, dict) and out.get("remaining") is not None:
+        store.set_meta(run.conn, "openfigi_backlog", str(out["remaining"]))
+
+
 def step_classify(run: Run) -> None:
     conn = run.conn
     run.guard("classify", classify.build_securities, conn)
@@ -90,23 +98,34 @@ def step_classify(run: Run) -> None:
     run.guard("classify", classify.assign, conn)
 
 
+SOURCE_NAMES = ("sec_nport", "sec_rr", "tickerinside", "openfigi", "gleif", "wikidata", "tiingo", "sec_facts")
+
+
+def save_ok(run: Run) -> dict:
+    """Record each source's state. A source that ran this time reports this run alone; one that did not keeps its saved value."""
+    saved = json.loads(store.get_meta(run.conn, "source_ok") or "{}")
+    ok = {k: (k not in run.failed) if k in run.ran else saved.get(k, True) for k in SOURCE_NAMES}
+    store.set_meta(run.conn, "source_ok", json.dumps(ok))
+    return ok
+
+
 def sources_doc(run: Run) -> dict:
-    """The manifest's `sources`, from this run's failures and the progress marks kept in the database."""
+    """The manifest's `sources`, from the saved per-source state and the progress marks kept in the database."""
     conn, get = run.conn, store.get_meta
-    saved = json.loads(get(conn, "source_ok") or "{}")
-    ok = {k: v and k not in run.failed for k, v in saved.items()}
-    names = ("sec_nport", "sec_rr", "tickerinside", "openfigi", "gleif", "wikidata", "tiingo", "sec_facts")
-    ok = {k: ok.get(k, True) and k not in run.failed for k in names}
-    store.set_meta(conn, "source_ok", json.dumps(ok))
+    ok = json.loads(get(conn, "source_ok") or "{}")
+    ok = {k: ok.get(k, True) for k in SOURCE_NAMES}
 
     def put(d, **kw):
         d.update({k: v for k, v in kw.items() if v is not None})
         return d
-    try:
-        backlog = len(identify.pending(conn, 10**6))
-    except Exception as e:
-        _warn("backlog", e)
-        backlog = None
+    backlog = get(conn, "openfigi_backlog")
+    if backlog is not None:
+        backlog = int(backlog)
+    else:
+        try:
+            backlog = len(identify.pending(conn, 10**6))
+        except Exception as e:
+            _warn("backlog", e)
     accepted = conn.execute("SELECT count(*) FROM fresh WHERE accepted = 1").fetchone()[0]
     tiingo = {"ok": ok["tiingo"]}
     if run.skipped_tiingo:
@@ -123,6 +142,8 @@ def step_publish(run: Run) -> bool:
     manifest = publish.write_site(run.conn, SITE, sources_doc(run), today=run.today)
     Path("version.json").write_text(json.dumps({"version": manifest["version"], "built": manifest["built"],
                                                 "counts": manifest["counts"]}, indent=1) + "\n", encoding="utf-8")
+    if manifest["counts"]["dropped"]:
+        print(f"::warning::publish: dropped {manifest['counts']['dropped']} fund documents", flush=True)
     print(f"published {manifest['version']}: {manifest['counts']}", flush=True)
     return True
 
@@ -154,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         step("fees", fees.refresh_monthly, conn)
         if "fees" in wanted:       # the form index is posted the evening of its day, so ask for yesterday's
             run.guard("fees", fees.refresh_daily, conn, today - timedelta(days=1))
-        step("identify", identify.run, conn, budget_s=1200)
+        step("identify", step_identify, run)
         if "classify" in wanted:
             print("step classify", flush=True)
             step_classify(run)
@@ -165,6 +186,7 @@ def main(argv: list[str] | None = None) -> int:
                 run.skipped_tiingo = True
             else:
                 step("yields", taxdata.yields_refresh, conn, key, max_requests=25, today=today)
+        save_ok(run)
         if "publish" not in wanted:
             return 0
         if conn.execute("SELECT 1 FROM funds LIMIT 1").fetchone() is None:

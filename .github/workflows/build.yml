@@ -14,7 +14,12 @@ jobs:
         with: {python-version: '3.12'}
       - run: pip install -r requirements.txt -r requirements-dev.txt && python -m pytest -q
       - uses: actions/cache/restore@v4
-        with: {path: state, key: 'state-v1-${{ github.run_id }}', restore-keys: 'state-v1-'}
+        with:
+          path: |
+            state
+            !state/tmp
+          key: 'state-v1-${{ github.run_id }}'
+          restore-keys: 'state-v1-'
       - run: python -u -m pipeline.build ${{ inputs.cold && '--cold' || '' }}
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
@@ -22,10 +27,15 @@ jobs:
           TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
       - uses: actions/cache/save@v4
         if: always()
-        with: {path: state, key: 'state-v1-${{ github.run_id }}'}
+        with:
+          path: |
+            state
+            !state/tmp
+          key: 'state-v1-${{ github.run_id }}'
       - uses: actions/upload-pages-artifact@v3
         with: {path: site}
-      - run: |
+      - continue-on-error: true
+        run: |
           git config user.name "fund-library-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add version.json && (git diff --cached --quiet || git commit -m "Library build $(date -u +%F)")

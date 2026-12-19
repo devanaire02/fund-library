@@ -170,3 +170,49 @@ def test_cold_loads_the_latest_quarter_even_when_none_is_due(monkeypatch, workdi
     monkeypatch.setattr(holdings, "load_bulk", lambda conn, p: got.append(p.name) or 0)
     assert build.main(["--cold", "--only", "bulk"]) == 0
     assert got == ["https://www.sec.gov/files/dera/data/form-n-port-data-sets/2026q4_nport.zip", "2026q4_nport.zip"]
+
+
+def test_a_failure_does_not_stick(monkeypatch, workdir):
+    stub_network_steps(monkeypatch)
+    real = identify.run
+    monkeypatch.setattr(identify, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("503")))
+    assert build.main([]) == 0
+    assert manifest(workdir)["sources"]["openfigi"]["ok"] is False
+    monkeypatch.setattr(identify, "run", real)
+    stub_network_steps(monkeypatch)
+    assert build.main([]) == 0
+    assert all(s["ok"] for s in manifest(workdir)["sources"].values())
+
+
+def test_only_run_keeps_the_other_sources_saved_state(monkeypatch, workdir):
+    stub_network_steps(monkeypatch)
+    monkeypatch.setattr(identify, "run", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    assert build.main([]) == 0
+    stub_network_steps(monkeypatch)
+    monkeypatch.setattr(fresh, "refresh", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("y")))
+    assert build.main(["--only", "fresh"]) == 0
+    assert build.main(["--only", "publish"]) == 0
+    s = manifest(workdir)["sources"]
+    assert s["openfigi"]["ok"] is False and s["tickerinside"]["ok"] is False and s["gleif"]["ok"] is True
+    stub_network_steps(monkeypatch)
+    assert build.main(["--only", "fresh", "--only", "fresh"]) == 0     # a clean fresh run clears only its own source
+    assert build.main(["--only", "publish"]) == 0
+    s = manifest(workdir)["sources"]
+    assert s["tickerinside"]["ok"] is True and s["openfigi"]["ok"] is False
+
+
+def test_backlog_comes_from_the_identify_run(monkeypatch, workdir):
+    stub_network_steps(monkeypatch)
+    monkeypatch.setattr(identify, "run", lambda *a, **k: {"mapped": 1, "remaining": 7})
+    monkeypatch.setattr(identify, "pending", lambda *a, **k: (_ for _ in ()).throw(AssertionError("scanned")))
+    assert build.main([]) == 0
+    assert manifest(workdir)["sources"]["openfigi"]["backlog"] == 7
+
+
+def test_dropped_documents_warn(monkeypatch, workdir, capsys):
+    stub_network_steps(monkeypatch)
+    real = build.publish.rollup.all_funds
+    monkeypatch.setattr(build.publish.rollup, "all_funds",
+                        lambda c, t=None: iter(list(real(c, t)) + [("S9", {"na": float("nan")})]))
+    assert build.main([]) == 0
+    assert "::warning::publish: dropped 1 fund documents" in capsys.readouterr().out
