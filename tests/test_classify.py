@@ -432,9 +432,9 @@ def test_build_keeps_name_when_new_name_is_none(monkeypatch, db):
 
 
 @pytest.mark.parametrize("name, mutate", [
-    ("sic_sectors.json", lambda d: d["ranges"].append([1, 2, "materials"])),
+    ("sic_sectors.json", lambda d: d["ranges"].append([1, 2, "mining"])),
     ("wikidata_industries.json", lambda d: d["map"].update(Q1="gold")),
-    ("sector_fixes.json", lambda d: d["fixes"].update(X="materials")),
+    ("sector_fixes.json", lambda d: d["fixes"].update(X="mining")),
     ("regions.json", lambda d: d["regions"].update(ZZ="mars"))])
 def test_unknown_keys_in_data_files_are_refused(name, mutate):
     data = copy.deepcopy(load_data(name))
