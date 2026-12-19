@@ -11,6 +11,7 @@ import datetime as dt
 import os
 import re
 import time
+import unicodedata
 
 from pipeline import net, store
 
@@ -20,6 +21,8 @@ GAP_KEYLESS, GAP_KEYED = 2.5, 0.25      # seconds between requests: 25/min keyle
 STALE_DAYS = 30
 
 LEI_RE = re.compile(r"^[A-Z0-9]{18}[0-9]{2}$")
+ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+CUSIP_RE = re.compile(r"^[A-Z0-9]{9}$")
 DROP = frozenset("INC CORP CORPORATION CO LTD PLC SA AG NV HOLDINGS CLASS CL A B C COM".split())
 
 
@@ -32,7 +35,9 @@ def _now() -> float:
 
 
 def normalize_name(name: str | None) -> str:
-    words = re.sub(r"[^A-Z0-9]+", " ", (name or "").upper()).split()
+    text = unicodedata.normalize("NFKD", name or "")
+    text = "".join(c for c in text if not unicodedata.combining(c))
+    words = re.sub(r"[^A-Z0-9]+", " ", text.upper()).split()
     full = " ".join(words)
     while words and words[-1] in DROP:
         words.pop()
@@ -40,36 +45,67 @@ def normalize_name(name: str | None) -> str:
 
 
 def issuer_key(pos: dict, idrow: dict | None) -> str:
+    """One stable key per issuer, first usable step wins (a step is skipped if empty after normalizing):
+
+    1. a valid issuer LEI;
+    2. N:{OpenFIGI's name} - uniform across funds, so share classes (GOOG/GOOGL) merge without an LEI;
+    3. F:{figi};  4. T:{ticker}  (per security, so these only split classes: they rank below the name);
+    5. N:{name as filed};  6. N:{title};
+    7. U:{isin or cusip};  8. U:{series_key}:{n}, unique per position (ValueError if absent).
+    """
     lei = (pos.get("lei") or "").strip().upper()
     if LEI_RE.match(lei):
         return lei
     idrow = idrow or {}
+    n = normalize_name(idrow.get("name"))
+    if n:
+        return f"N:{n}"
     if idrow.get("figi"):
         return f"F:{idrow['figi']}"
     if idrow.get("ticker"):
         return f"T:{idrow['ticker']}"
-    return f"N:{normalize_name(pos.get('name'))}"
+    for field in ("name", "title"):
+        n = normalize_name(pos.get(field))
+        if n:
+            return f"N:{n}"
+    ident = pos.get("isin") or pos.get("cusip")
+    if ident:
+        return f"U:{ident}"
+    if pos.get("series_key") is not None and pos.get("n") is not None:
+        return f"U:{pos['series_key']}:{pos['n']}"
+    raise ValueError("position has nothing to key an issuer on")
 
 
 def pending(conn, limit: int) -> list[tuple[str, str]]:
     cutoff = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
     rows = conn.execute(
-        """SELECT DISTINCT CASE WHEN p.isin IS NOT NULL THEN 'ID_ISIN' ELSE 'ID_CUSIP' END,
-                           COALESCE(p.isin, p.cusip) AS ident
-           FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip)
+        """SELECT DISTINCT p.isin, p.cusip FROM positions p
            WHERE (p.asset_cat IN ('EC','EP','STIV') OR p.issuer_cat = 'RF')
-             AND COALESCE(p.isin, p.cusip) IS NOT NULL
-             AND (m.id IS NULL OR (m.figi IS NULL AND m.mapped < ?))
-           ORDER BY ident LIMIT ?""", (cutoff, limit)).fetchall()
-    return [(t, v) for t, v in rows]
+             AND (p.isin IS NOT NULL OR p.cusip IS NOT NULL)""").fetchall()
+    cands = set()
+    for isin, cusip in rows:
+        if isin and ISIN_RE.match(isin):
+            cands.add(("ID_ISIN", isin))
+        elif cusip and CUSIP_RE.match(cusip):
+            cands.add(("ID_CUSIP", cusip))
+    out = []
+    for t, v in sorted(cands, key=lambda c: c[1]):
+        m = conn.execute("SELECT figi, mapped FROM idmap WHERE id=?", (v,)).fetchone()
+        if m is None or (m[0] is None and m[1] < cutoff):
+            out.append((t, v))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _pick(entry: dict) -> dict | None:
-    """Result row for one job entry, or None when the entry is an error (retry later)."""
+    """Result row for one job entry, or None when it is an error or unknown shape (retry later)."""
     if "error" in entry:
         return None
-    data = entry.get("data") or []
-    if not data:                                   # {"warning": ...}: definitively not found
+    data = entry.get("data")
+    if not data:
+        if "warning" not in entry:                 # unknown shape: retry later
+            return None
         return {"figi": None, "ticker": None, "name": None, "exch": None, "market_sector": None, "sec_type": None}
     best = next((d for d in data if d.get("exchCode") == "US"), data[0])
     return {"figi": best.get("compositeFIGI") or best.get("figi"), "ticker": best.get("ticker"),

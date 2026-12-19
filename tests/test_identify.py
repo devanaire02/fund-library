@@ -174,3 +174,49 @@ def test_budget_checked_before_each_batch(db_with_positions, monkeypatch):
     monkeypatch.setattr(net, "post_json", lambda url, payload, headers=None: [{"warning": "x"} for _ in payload])
     res = run(db_with_positions, budget_s=100)
     assert res == {"mapped": 1, "remaining": 2}
+
+
+def test_issuer_key_openfigi_names_merge_without_lei():
+    a = issuer_key({"lei": None, "name": "x"}, {"name": "ALPHABET INC-CL C", "figi": "F1", "ticker": "GOOG"})
+    b = issuer_key({"lei": "N/A", "name": "y"}, {"name": "ALPHABET INC-CL A", "figi": "F2", "ticker": "GOOGL"})
+    assert a == b == "N:ALPHABET INC CL" or a == b == "N:ALPHABET"
+
+
+def test_issuer_key_fallthrough_never_empty():
+    base = {"lei": None, "isin": None, "cusip": None, "series_key": "S1"}
+    assert issuer_key({**base, "name": None, "title": "Some Title Corp", "n": 1}, None) == "N:SOME TITLE"
+    for nm in (None, "", "---"):
+        assert issuer_key({**base, "name": nm, "title": None, "isin": "US0378331005", "n": 1}, None) == "U:US0378331005"
+    k1 = issuer_key({**base, "name": "", "title": "", "n": 1}, None)
+    k2 = issuer_key({**base, "name": "", "title": "", "n": 2}, None)
+    assert k1 != k2 and k1.startswith("U:")
+    with pytest.raises(ValueError):
+        issuer_key({"lei": None, "name": None}, None)
+
+
+def test_normalize_real_names():
+    assert issuer_key({"name": "Coca-Cola Co"}, None) == "N:COCA COLA"
+    assert issuer_key({"name": "Berkshire Hathaway Inc Class B"}, None) == "N:BERKSHIRE HATHAWAY"
+    assert issuer_key({"name": "Nestl\u00e9 SA"}, None) == "N:NESTLE"
+
+
+def test_unknown_shape_is_retried(db_with_positions, monkeypatch):
+    monkeypatch.setattr(net, "post_json", lambda url, payload, headers=None: [{} for _ in payload])
+    assert run(db_with_positions) == {"mapped": 0, "remaining": 3}
+
+
+def test_us_listing_preferred_over_earlier_non_us(monkeypatch):
+    resp = [{"data": [{"figi": "F_UA", "compositeFIGI": "C_UA", "ticker": "AAA", "exchCode": "UA"},
+                      {"figi": "F_US", "compositeFIGI": "C_US", "ticker": "AAB", "exchCode": "US"}]}]
+    monkeypatch.setattr(net, "post_json", lambda url, payload, headers=None: resp)
+    out = map_openfigi([("ID_ISIN", AAPL)], None)
+    assert out[AAPL]["figi"] == "C_US" and out[AAPL]["ticker"] == "AAB"
+
+
+def test_pending_skips_malformed_ids(tmp_path):
+    conn = store.connect(str(tmp_path / "m.db"))
+    insert(conn, [pos("S", 1, isin="BAD", cusip="037833100"),       # bad ISIN -> valid CUSIP
+                  pos("S", 2, isin="N/A", cusip="12"),               # both bad
+                  pos("S", 3, isin="us0378331005")])                 # lower case: malformed
+    assert pending(conn, 10) == [("ID_CUSIP", "037833100")]
+    conn.close()
