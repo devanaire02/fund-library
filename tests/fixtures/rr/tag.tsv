@@ -1,0 +1,107 @@
+tag	version	custom	abstract	datatype	iord	tlabel	doc
+AcquiredFundFeesAndExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Acquired Fund Fees and Expenses	
+AnnlRtrPct	oef/2024q3	0	0	pure	D	Annual Return [Percent]	
+AnnlRtrPct	oef/2025	0	0	pure	D	Annual Return [Percent]	
+AnnualFundOperatingExpensesTableTextBlock	oef/2025	0	0	textBlock	D	Annual Fund Operating Expenses [Table]	
+AverageAnnualReturnLabel	oef/2025	0	0	string	D	Average Annual Return, Label [Optional Text]	
+AvgAnnlRtrPct	oef/2024q3	0	0	percent	D	Average Annual Return, Percent	
+AvgAnnlRtrPct	oef/2025	0	0	percent	D	Average Annual Return, Percent	
+AvgAnnlRtrPct	oef/2026	0	0	percent	D	Average Annual Return, Percent	
+BarChartAndPerformanceTableHeading	oef/2025	0	0	string	D	Bar Chart and Performance Table [Heading]	
+BarChartClosingTextBlock	oef/2025	0	0	textBlock	D	Bar Chart Closing [Text Block]	
+BarChartHeading	oef/2025	0	0	string	D	Bar Chart [Heading]	
+BarChartHighestQuarterlyReturn	oef/2024q3	0	0	pure	D	Highest Quarterly Return	
+BarChartHighestQuarterlyReturn	oef/2025	0	0	pure	D	Highest Quarterly Return	
+BarChartHighestQuarterlyReturnDate	oef/2024q3	0	0	date	D	Highest Quarterly Return, Date	
+BarChartHighestQuarterlyReturnDate	oef/2025	0	0	date	D	Highest Quarterly Return, Date	
+BarChartLowestQuarterlyReturn	oef/2024q3	0	0	pure	D	Lowest Quarterly Return	
+BarChartLowestQuarterlyReturn	oef/2025	0	0	pure	D	Lowest Quarterly Return	
+BarChartLowestQuarterlyReturnDate	oef/2024q3	0	0	date	D	Lowest Quarterly Return, Date	
+BarChartLowestQuarterlyReturnDate	oef/2025	0	0	date	D	Lowest Quarterly Return, Date	
+BarChartTableTextBlock	oef/2025	0	0	textBlock	D	Bar Chart [Table]	
+BarChartYearToDateReturn	oef/2025	0	0	pure	D	Bar Chart, Year to Date Return	
+BarChartYearToDateReturnDate	oef/2025	0	0	date	D	Bar Chart, Year to Date Return, Date	
+Component1OtherExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Component1 Other Expenses	
+Component3OtherExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Component3 Other Expenses	
+DistributionAndService12b1FeesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Distribution and Service (12b-1) Fees	
+DistributionAndService12b1FeesOverAssets	oef/2025	0	0	nonNegativePure4	D	Distribution and Service (12b-1) Fees	
+DistributionAndService12b1FeesOverAssets	oef/2026	0	0	nonNegativePure4	D	Distribution and Service (12b-1) Fees	
+ExchangeFee	oef/2024q3	0	0	nonNegativeMonetary	D	Exchange Fee	
+ExchangeFeeOverRedemption	oef/2024q3	0	0	nonNegativePure4	D	Exchange Fee (as a percentage of Amount Redeemed)	
+ExpenseExampleHeading	oef/2025	0	0	string	D	Expense Example [Heading]	
+ExpenseExampleNarrativeTextBlock	oef/2025	0	0	textBlock	D	Expense Example Narrative [Text Block]	
+ExpenseExampleNoRedemptionYear01	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, No Redemption, 1 Year	
+ExpenseExampleNoRedemptionYear03	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, No Redemption, 3 Years	
+ExpenseExampleNoRedemptionYear05	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, No Redemption, 5 Years	
+ExpenseExampleNoRedemptionYear10	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, No Redemption, 10 Years	
+ExpenseExampleWithRedemptionTableTextBlock	oef/2025	0	0	textBlock	D	Expense Example, With Redemption [Table]	
+ExpenseExampleYear01	oef/2024q3	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 1 Year	
+ExpenseExampleYear01	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 1 Year	
+ExpenseExampleYear01	oef/2026	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 1 Year	
+ExpenseExampleYear03	oef/2024q3	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 3 Years	
+ExpenseExampleYear03	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 3 Years	
+ExpenseExampleYear03	oef/2026	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 3 Years	
+ExpenseExampleYear05	oef/2024q3	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 5 Years	
+ExpenseExampleYear05	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 5 Years	
+ExpenseExampleYear05	oef/2026	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 5 Years	
+ExpenseExampleYear10	oef/2024q3	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 10 Years	
+ExpenseExampleYear10	oef/2025	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 10 Years	
+ExpenseExampleYear10	oef/2026	0	0	nonNegativeMonetary	D	Expense Example, with Redemption, 10 Years	
+ExpenseHeading	oef/2025	0	0	string	D	Expense Heading [Optional Text]	
+ExpenseNarrativeTextBlock	oef/2025	0	0	textBlock	D	Expense Narrative [Text Block]	
+ExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Expenses (as a percentage of Assets)	
+ExpensesOverAssets	oef/2025	0	0	nonNegativePure4	D	Expenses (as a percentage of Assets)	
+ExpensesOverAssets	oef/2026	0	0	nonNegativePure4	D	Expenses (as a percentage of Assets)	
+FeeWaiverOrReimbursementOverAssets	oef/2024q3	0	0	percent	D	Fee Waiver or Reimbursement	
+HighestQuarterlyReturnLabel	oef/2024q3	0	0	string	D	Highest Quarterly Return, Label [Optional Text]	
+HighestQuarterlyReturnLabel	oef/2025	0	0	string	D	Highest Quarterly Return, Label [Optional Text]	
+LowestQuarterlyReturnLabel	oef/2024q3	0	0	string	D	Lowest Quarterly Return, Label [Optional Text]	
+LowestQuarterlyReturnLabel	oef/2025	0	0	string	D	Lowest Quarterly Return, Label [Optional Text]	
+ManagementFeesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Management Fees (as a percentage of Assets)	
+ManagementFeesOverAssets	oef/2025	0	0	nonNegativePure4	D	Management Fees (as a percentage of Assets)	
+ManagementFeesOverAssets	oef/2026	0	0	nonNegativePure4	D	Management Fees (as a percentage of Assets)	
+MaximumAccountFee	oef/2024q3	0	0	nonNegativeMonetary	D	Maximum Account Fee	
+MaximumCumulativeSalesChargeOverOther	oef/2024q3	0	0	nonNegativePure4	D	Maximum Cumulative Sales Charge (as a percentage)	
+MaximumDeferredSalesChargeOverOfferingPrice	oef/2025	0	0	nonNegativePure4	D	Maximum Deferred Sales Charge (as a percentage of Offering Price)	
+MaximumDeferredSalesChargeOverOfferingPrice	oef/2026	0	0	nonNegativePure4	D	Maximum Deferred Sales Charge (as a percentage of Offering Price)	
+MaximumDeferredSalesChargeOverOther	oef/2024q3	0	0	nonNegativePure4	D	Maximum Deferred Sales Charge (as a percentage)	
+MaximumSalesChargeImposedOnPurchasesOverOfferingPrice	oef/2024q3	0	0	nonNegativePure4	D	Maximum Sales Charge Imposed on Purchases (as a percentage of Offering Price)	
+MaximumSalesChargeImposedOnPurchasesOverOfferingPrice	oef/2025	0	0	nonNegativePure4	D	Maximum Sales Charge Imposed on Purchases (as a percentage of Offering Price)	
+MaximumSalesChargeImposedOnPurchasesOverOfferingPrice	oef/2026	0	0	nonNegativePure4	D	Maximum Sales Charge Imposed on Purchases (as a percentage of Offering Price)	
+MaximumSalesChargeOnReinvestedDividendsAndDistributionsOverOther	oef/2024q3	0	0	nonNegativePure4	D	Maximum Sales Charge on Reinvested Dividends and Distributions (as a percentage)	
+MaximumSalesChargeOnReinvestedDividendsAndDistributionsOverOther	oef/2026	0	0	nonNegativePure4	D	Maximum Sales Charge on Reinvested Dividends and Distributions (as a percentage)	
+NetExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Net Expenses (as a percentage of Assets)	
+ObjectiveHeading	oef/2025	0	0	string	D	Objective [Heading]	
+ObjectivePrimaryTextBlock	oef/2025	0	0	textBlock	D	Objective, Primary [Text Block]	
+OperatingExpensesCaption	oef/2025	0	0	string	D	Operating Expenses Caption [Optional Text]	
+OtherExpensesOverAssets	oef/2024q3	0	0	nonNegativePure4	D	Other Expenses (as a percentage of Assets):	
+OtherExpensesOverAssets	oef/2025	0	0	nonNegativePure4	D	Other Expenses (as a percentage of Assets):	
+OtherExpensesOverAssets	oef/2026	0	0	nonNegativePure4	D	Other Expenses (as a percentage of Assets):	
+PerfInceptionDate	oef/2024q3	0	0	date	D	Performance Inception Date	
+PerfInceptionDate	oef/2025	0	0	date	D	Performance Inception Date	
+PerfInceptionDate	oef/2026	0	0	date	D	Performance Inception Date	
+PerformanceAvailabilityWebSiteAddress	oef/2025	0	0	string	D	Performance Availability Website Address [Text]	
+PerformanceInformationIllustratesVariabilityOfReturns	oef/2025	0	0	string	D	Performance Information Illustrates Variability of Returns [Text]	
+PerformanceNarrativeTextBlock	oef/2025	0	0	textBlock	D	Performance Narrative [Text Block]	
+PerformancePastDoesNotIndicateFuture	oef/2025	0	0	string	D	Performance Past Does Not Indicate Future [Text]	
+PerformanceTableClosingTextBlock	oef/2025	0	0	textBlock	D	Performance Table Closing [Text Block]	
+PerformanceTableExplanationAfterTaxHigher	oef/2025	0	0	string	D	Performance Table Explanation after Tax Higher	
+PerformanceTableHeading	oef/2025	0	0	string	D	Performance Table Heading	
+PerformanceTableNarrativeTextBlock	oef/2025	0	0	textBlock	D	Performance Table Narrative	
+PerformanceTableNotRelevantToTaxDeferred	oef/2025	0	0	string	D	Performance Table Not Relevant to Tax Deferred	
+PerformanceTableTextBlock	oef/2025	0	0	textBlock	D	Performance [Table]	
+PerformanceTableUsesHighestFederalRate	oef/2025	0	0	string	D	Performance Table Uses Highest Federal Rate	
+PortfolioTurnoverHeading	oef/2025	0	0	string	D	Portfolio Turnover [Heading]	
+PortfolioTurnoverRate	oef/2025	0	0	pure	D	Portfolio Turnover, Rate	
+PortfolioTurnoverTextBlock	oef/2025	0	0	textBlock	D	Portfolio Turnover [Text Block]	
+RedemptionFeeOverRedemption	oef/2024q3	0	0	nonPositivePure4	D	Redemption Fee (as a percentage of Amount Redeemed)	
+RedemptionFeeOverRedemption	oef/2026	0	0	nonPositivePure4	D	Redemption Fee (as a percentage of Amount Redeemed)	
+RiskReturnHeading	oef/2025	0	0	string	D	Risk/Return [Heading]	
+RiskTextBlock	oef/2025	0	0	textBlock	D	Risk [Text Block]	
+ShareholderFeeOther	oef/2024q3	0	0	nonNegativeMonetary	D	Shareholder Fee, Other	
+ShareholderFeeOther	oef/2025	0	0	nonNegativeMonetary	D	Shareholder Fee, Other	
+ShareholderFeesCaption	oef/2025	0	0	string	D	Shareholder Fees Caption [Optional Text]	
+StrategyHeading	oef/2025	0	0	string	D	Strategy [Heading]	
+StrategyNarrativeTextBlock	oef/2025	0	0	textBlock	D	Strategy Narrative [Text Block]	
+StrategyPortfolioConcentration	oef/2025	0	0	string	D	Strategy Portfolio Concentration [Text]	
+YearToDateReturnLabel	oef/2025	0	0	string	D	Year to Date Return, Label [Optional Text]	

@@ -1,0 +1,37 @@
+{
+ "0": {
+  "cik_str": 320193,
+  "ticker": "AAPL",
+  "title": "Apple Inc."
+ },
+ "1": {
+  "cik_str": 1652044,
+  "ticker": "GOOGL",
+  "title": "Alphabet Inc."
+ },
+ "7076": {
+  "cik_str": 1041130,
+  "ticker": "DIA",
+  "title": "SPDR DOW JONES INDUSTRIAL AVERAGE ETF TRUST"
+ },
+ "7156": {
+  "cik_str": 1222333,
+  "ticker": "GLD",
+  "title": "SPDR GOLD TRUST"
+ },
+ "7171": {
+  "cik_str": 1980994,
+  "ticker": "IBIT",
+  "title": "iShares Bitcoin Trust ETF"
+ },
+ "7515": {
+  "cik_str": 884394,
+  "ticker": "SPY",
+  "title": "SPDR S&P 500 ETF TRUST"
+ },
+ "7620": {
+  "cik_str": 1652044,
+  "ticker": "GOOG",
+  "title": "Alphabet Inc."
+ }
+}

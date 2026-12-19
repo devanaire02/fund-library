@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xbrl
+  xmlns="http://www.xbrl.org/2003/instance"
+  xmlns:dei="http://xbrl.sec.gov/dei/2025"
+  xmlns:fmr="http://www.fidelity.com/20260429"
+  xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+  xmlns:link="http://www.xbrl.org/2003/linkbase"
+  xmlns:oef="http://xbrl.sec.gov/oef/2025"
+  xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+  xmlns:xhtml="http://www.w3.org/1999/xhtml"
+  xmlns:xlink="http://www.w3.org/1999/xlink"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <link:schemaRef xlink:href="fmr-20260429.xsd" xlink:type="simple"/>
+    <context id="Pid_S000006027_contentCd_U5I-U5A-PRO">
+        <entity>
+            <identifier scheme="http://www.sec.gov/CIK">0000819118</identifier>
+            <segment>
+                <xbrldi:explicitMember dimension="dei:DocumentInformationDocumentAxis">fmr:Fidelity500IndexFund-PROMember</xbrldi:explicitMember>
+                <xbrldi:explicitMember dimension="dei:LegalEntityAxis">fmr:S000006027Member</xbrldi:explicitMember>
+            </segment>
+        </entity>
+        <period>
+            <startDate>2026-04-29</startDate>
+            <endDate>2026-04-29</endDate>
+        </period>
+    </context>
+    <context id="Pid_S000006027_Cid_C000100045">
+        <entity>
+            <identifier scheme="http://www.sec.gov/CIK">0000819118</identifier>
+            <segment>
+                <xbrldi:explicitMember dimension="dei:DocumentInformationDocumentAxis">fmr:Fidelity500IndexFund-PROMember</xbrldi:explicitMember>
+                <xbrldi:explicitMember dimension="dei:LegalEntityAxis">fmr:S000006027Member</xbrldi:explicitMember>
+                <xbrldi:explicitMember dimension="oef:ClassAxis">fmr:C000100045Member</xbrldi:explicitMember>
+            </segment>
+        </entity>
+        <period>
+            <startDate>2026-04-29</startDate>
+            <endDate>2026-04-29</endDate>
+        </period>
+    </context>
+    <unit id="usd">
+        <measure>iso4217:USD</measure>
+    </unit>
+    <unit id="pure">
+        <measure>pure</measure>
+    </unit>
+    <oef:ShareholderFeeOther
+      contextRef="Pid_S000006027_contentCd_U5I-U5A-PRO"
+      decimals="0"
+      id="ixv-43233"
+      unitRef="usd">0</oef:ShareholderFeeOther>
+    <oef:ManagementFeesOverAssets
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="6"
+      id="ixv-43234"
+      unitRef="pure">0.00015</oef:ManagementFeesOverAssets>
+    <oef:DistributionAndService12b1FeesOverAssets
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="6"
+      id="ixv-43235"
+      unitRef="pure">0</oef:DistributionAndService12b1FeesOverAssets>
+    <oef:OtherExpensesOverAssets
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="6"
+      id="ixv-43236"
+      unitRef="pure">0.00000</oef:OtherExpensesOverAssets>
+    <oef:ExpensesOverAssets
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="6"
+      id="ixv-43237"
+      unitRef="pure">0.00015</oef:ExpensesOverAssets>
+    <oef:ExpenseExampleYear01
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="0"
+      id="ixv-43238"
+      unitRef="usd">2</oef:ExpenseExampleYear01>
+    <oef:ExpenseExampleYear03
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="0"
+      id="ixv-43239"
+      unitRef="usd">5</oef:ExpenseExampleYear03>
+    <oef:ExpenseExampleYear05
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="0"
+      id="ixv-43240"
+      unitRef="usd">8</oef:ExpenseExampleYear05>
+    <oef:ExpenseExampleYear10
+      contextRef="Pid_S000006027_Cid_C000100045"
+      decimals="0"
+      id="ixv-43241"
+      unitRef="usd">19</oef:ExpenseExampleYear10>
+    <oef:PortfolioTurnoverRate
+      contextRef="Pid_S000006027_contentCd_U5I-U5A-PRO"
+      decimals="4"
+      id="ixv-43242"
+      unitRef="pure">0.03</oef:PortfolioTurnoverRate>
+</xbrl>

@@ -1,0 +1,30 @@
+Description:           Daily Index of EDGAR Dissemination Feed by Form Type
+Last Data Received:    Dec 18, 2026
+Comments:              webmaster@sec.gov
+Anonymous FTP:         ftp://ftp.sec.gov/edgar/
+ 
+ 
+ 
+ 
+Form Type   Company Name                                                  CIK
+      Date Filed  File Name
+---------------------------------------------------------------------------------------------------------------------------------------------
+NPORT-P          ADVISORS SERIES TRUST                                         1027596     20261218    edgar/data/1027596/0001193125-26-502631.txt                                                
+NPORT-P          ADVISORS SERIES TRUST                                         1027596     20261218    edgar/data/1027596/0001193125-26-502632.txt                                                
+NPORT-P          ADVISORS SERIES TRUST                                         1027596     20261218    edgar/data/1027596/0001193125-26-502633.txt                                                
+NPORT-P          ADVISORS SERIES TRUST                                         1027596     20261218    edgar/data/1027596/0001193125-26-502634.txt                                                
+NPORT-P          AIM EQUITY FUNDS (INVESCO EQUITY FUNDS)                       105377      20261218    edgar/data/105377/0000105377-26-000147.txt                                                
+NPORT-P          AIM EQUITY FUNDS (INVESCO EQUITY FUNDS)                       105377      20261218    edgar/data/105377/0000105377-26-000148.txt                                                
+NPORT-P          AIM EQUITY FUNDS (INVESCO EQUITY FUNDS)                       105377      20261218    edgar/data/105377/0000105377-26-000149.txt                                                
+NPORT-P          AIM EQUITY FUNDS (INVESCO EQUITY FUNDS)                       105377      20261218    edgar/data/105377/0000105377-26-000150.txt                                                
+NPORT-P          AIM EQUITY FUNDS (INVESCO EQUITY FUNDS)                       105377      20261218    edgar/data/105377/0000105377-26-000151.txt                                                
+NPORT-P          AIM INTERNATIONAL MUTUAL FUNDS (INVESCO INTERNATIONAL MUTUAL  880859      20261218    edgar/data/880859/0000880859-26-000212.txt                                                
+NPORT-P          AIM INTERNATIONAL MUTUAL FUNDS (INVESCO INTERNATIONAL MUTUAL  880859      20261218    edgar/data/880859/0000880859-26-000213.txt                                                
+NPORT-P          AIM INTERNATIONAL MUTUAL FUNDS (INVESCO INTERNATIONAL MUTUAL  880859      20261218    edgar/data/880859/0000880859-26-000214.txt                                                
+NPORT-P/A        OneAscent Capital Opportunities Fund                          2020928     20261218    edgar/data/2020928/0000910472-26-019579.txt                                                
+1-A POS          Olympic Group Inc                                             2129106     20261218    edgar/data/2129106/0001213900-26-130867.txt                                                
+1-A POS          Wahed Real Estate Fund I LLC                                  2092195     20261218    edgar/data/2092195/0002092195-26-000004.txt                                                
+1-A POS          Wellstreet Realty, Inc.                                       2041878     20261218    edgar/data/2041878/0001493152-26-057388.txt                                                
+1-A/A            TV Channels Network Inc.                                      1952670     20261218    edgar/data/1952670/0001952670-26-000028.txt                                                
+1-SA             Cardone Non Accredited Fund, LLC                              1915521     20261218    edgar/data/1915521/0001477932-26-007619.txt                                                
+1-SA             Cardone REIT I, LLC                                           1882616     20261218    edgar/data/1882616/0001477932-26-007618.txt                                                

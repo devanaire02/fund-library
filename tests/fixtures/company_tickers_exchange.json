@@ -1,0 +1,52 @@
+{
+ "fields": [
+  "cik",
+  "name",
+  "ticker",
+  "exchange"
+ ],
+ "data": [
+  [
+   320193,
+   "Apple Inc.",
+   "AAPL",
+   "Nasdaq"
+  ],
+  [
+   1652044,
+   "Alphabet Inc.",
+   "GOOGL",
+   "Nasdaq"
+  ],
+  [
+   884394,
+   "SPDR S&P 500 ETF TRUST",
+   "SPY",
+   "NYSE"
+  ],
+  [
+   1041130,
+   "SPDR DOW JONES INDUSTRIAL AVERAGE ETF TRUST",
+   "DIA",
+   "NYSE"
+  ],
+  [
+   1222333,
+   "SPDR GOLD TRUST",
+   "GLD",
+   "NYSE"
+  ],
+  [
+   1980994,
+   "iShares Bitcoin Trust ETF",
+   "IBIT",
+   "Nasdaq"
+  ],
+  [
+   1652044,
+   "Alphabet Inc.",
+   "GOOG",
+   "Nasdaq"
+  ]
+ ]
+}
