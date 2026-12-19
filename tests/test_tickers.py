@@ -48,7 +48,7 @@ def test_vti_is_etf_without_override():
 
 def test_qqq_override():
     q = build_index(MF, EXCH, OVR)["QQQ"]
-    assert q["kind"] == "etf" and q["series_key"] == "C:1067839" and q["class_id"] == "X:QQQ"
+    assert q["kind"] == "etf" and q["series_key"] == "S000101292" and q["class_id"] == "C000271435"
 
 
 def test_name_dropped_when_ticker_moves_series(tmp_path, monkeypatch):
@@ -66,6 +66,18 @@ def test_exchange_only_companies_are_not_indexed():
     idx = build_index(MF, EXCH, {"funds": {}})
     assert "AAPL" not in idx and "SPY" not in idx          # the exchange file lists every listed company
     assert idx["VTSAX"]["name"] is None and idx["VTSAX"]["class_id"] == "C000007806"
+
+
+# Funds whose N-PORT carries no series id (checked 2026-12-19: SPY 0001410368-26-123764, DIA 0001410368-26-095867,
+# MDY 0000940400-26-047939, CCLFX 0001193125-26-477472). Any other "C:" override is a mistake.
+NO_SERIES = {"SPY", "DIA", "MDY", "CCLFX"}
+
+
+def test_c_series_keys_only_for_funds_with_no_series():
+    for t, e in OVR["funds"].items():
+        if e["series_key"].startswith("C:"):
+            assert t in NO_SERIES, t
+            assert e["series_key"] == f"C:{int(e['cik'])}", t
 
 
 def test_overrides_are_sourced():
@@ -120,8 +132,6 @@ def test_failure_during_write_rolls_back(tmp_path, monkeypatch):
     c = store.connect(str(tmp_path / "t.db"))
     _stub_fetch(monkeypatch)
     before = tickers.refresh(c)
-    bad = {"funds": {"ZZZ": {"kind": "etf", "series_key": "X:ZZZ", "src": "x", "checked": "2026-12-19"}}}
-    monkeypatch.setattr(tickers, "_load_overrides", lambda: bad)
     monkeypatch.setattr(tickers, "build_index", lambda *a: {"A": {"series_key": "S", "class_id": "C", "cik": None, "kind": "mf",
                                                                   "name": None, "asset": None, "src": "sec"},
                                                             "B": {"series_key": "S"}})  # B lacks keys -> KeyError mid-write
