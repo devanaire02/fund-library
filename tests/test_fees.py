@@ -23,7 +23,7 @@ def _header(name):
 
 
 def cls_of(ticker):
-    rows = list(csv.DictReader((RR / "scn.tsv").open(encoding="utf-8"), delimiter="\t"))
+    rows = list(csv.DictReader((RR / "scn.tsv").read_text(encoding="utf-8").splitlines(), delimiter="\t"))
     return next(r["classid"] for r in rows if r["ticker"] == ticker)
 
 
@@ -201,7 +201,22 @@ def conn(tmp_path):
     c.executemany("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, name, asset, src) VALUES (?,?,?,?,?,?,?,?)",
                   [("TSTX", "S1", "C1", "111", "mf", None, None, "sec_mf"),
                    ("SPY", "C:884394", "X:SPY", "884394", "etf", "SPDR S&P 500 ETF Trust", None, "override")])
-    return c
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def fresh(tmp_path):
+    made = []
+
+    def make():
+        c = store.connect(str(tmp_path / f"f{len(made)}.db"))
+        made.append(c)
+        return c
+
+    yield make
+    for c in made:
+        c.close()
 
 
 def stub(monkeypatch, zips, extra=None):
@@ -297,8 +312,8 @@ def test_monthly_overrides_applied_last(tmp_path, monkeypatch, conn):
     assert conn.execute("SELECT name FROM tickers WHERE ticker='SPY'").fetchone() == ("SPDR S&P 500 ETF Trust",)
 
 
-def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch):
-    c = store.connect(str(tmp_path / "p.db"))
+def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch, fresh):
+    c = fresh()
     store.set_meta(c, "rr_loaded", "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000100045"),
                                        fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000999999")],
@@ -312,8 +327,8 @@ def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch):
     assert c.execute("SELECT gross FROM fees WHERE class_id='C000999999'").fetchone() == (0.0001,)
 
 
-def test_monthly_instance_fetch_failure_keeps_dataset_value(tmp_path, monkeypatch):
-    c = store.connect(str(tmp_path / "p.db"))
+def test_monthly_instance_fetch_failure_keeps_dataset_value(tmp_path, monkeypatch, fresh):
+    c = fresh()
     store.set_meta(c, "rr_loaded", "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001)])
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z},
@@ -338,8 +353,8 @@ N-CSR            GOOD TRUST                                                    2
 """
 
 
-def test_daily_skips_a_bad_filing_and_keeps_going(tmp_path, monkeypatch):
-    c = store.connect(str(tmp_path / "d.db"))
+def test_daily_skips_a_bad_filing_and_keeps_going(tmp_path, monkeypatch, fresh):
+    c = fresh()
     c.executemany("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES (?,?,?,?,?,?)",
                   [("BADX", "S000000111", "C000000111", "111", "mf", "sec_mf"),
                    ("FXAIX", "S000006027", "C000100045", "222", "mf", "sec_mf"),
@@ -361,8 +376,8 @@ def test_daily_skips_a_bad_filing_and_keeps_going(tmp_path, monkeypatch):
     assert c.execute("SELECT COUNT(*) FROM fees").fetchone() == (2,)
 
 
-def test_daily_does_not_overwrite_existing_fee_rows(tmp_path, monkeypatch):
-    c = store.connect(str(tmp_path / "d.db"))
+def test_daily_does_not_overwrite_existing_fee_rows(tmp_path, monkeypatch, fresh):
+    c = fresh()
     c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('FXAIX','S000006027','C000100045','222','mf','sec_mf')")
     c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('NEWX','S000006027','C000777777','222','mf','sec_mf')")
     c.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C000100045', .0005, .0005, '2026-10-01', 'sec_rr')")
@@ -375,8 +390,8 @@ def test_daily_does_not_overwrite_existing_fee_rows(tmp_path, monkeypatch):
     assert c.execute("SELECT gross, src FROM fees WHERE class_id='C000100045'").fetchone() == (.0005, "sec_rr")
 
 
-def test_daily_caps_at_200_filings(tmp_path, monkeypatch):
-    c = store.connect(str(tmp_path / "d.db"))
+def test_daily_caps_at_200_filings(tmp_path, monkeypatch, fresh):
+    c = fresh()
     c.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, src) VALUES ('AAAX','S1','C1','222','mf','sec_mf')")
     lines = "\n".join(f"485BPOS          GOOD TRUST                                                    222         20261218    edgar/data/222/0000000222-26-{i:06d}.txt"
                       for i in range(1, 251))
