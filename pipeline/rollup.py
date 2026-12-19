@@ -11,7 +11,9 @@ position's own `U:{series_key}:{n}`.
 """
 from __future__ import annotations
 
+import json
 import logging
+import re
 from typing import Iterator
 
 from pipeline import classify, identify
@@ -92,14 +94,16 @@ class _Ctx:
     def figi_lei(self) -> dict[str, str]:
         """FIGI -> LEI, from every position anywhere that has both, so a fund that omits an LEI still keys like the others."""
         if self._figi_lei is None:
-            self._figi_lei = {}
+            seen: dict[str, set] = {}
             rows = self.conn.execute(
                 "SELECT m.figi, p.lei FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) "
                 "WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL ORDER BY m.figi, p.lei").fetchall()
             for figi, lei in rows:
                 lei = lei.strip().upper()
                 if identify.LEI_RE.match(lei):
-                    self._figi_lei.setdefault(figi, lei)
+                    seen.setdefault(figi, set()).add(lei)
+            # a FIGI that more than one LEI claims is ambiguous: leave it unmapped
+            self._figi_lei = {f: next(iter(l)) for f, l in seen.items() if len(l) == 1}
         return self._figi_lei
 
     def security(self, key: str) -> dict | None:
@@ -145,21 +149,47 @@ def _key(ctx: _Ctx, pos: dict) -> str:
         if mapped:
             pos = {**pos, "lei": mapped}
     idrow = {"figi": pos["m_figi"], "ticker": pos["m_ticker"], "name": pos["m_name"]}
-    key = identify.issuer_key(pos, idrow)
-    if key.startswith("U:") and key == f"U:{pos['isin'] or pos['cusip']}":
-        key = f"U:{pos['series_key']}:{pos['n']}"
-    return key
+    return identify.issuer_key(pos, idrow)
+
+
+def _banned(pos: dict) -> set[str]:
+    """Identifiers that must never be published for this position: its CUSIP, ISIN and the CUSIP inside a US/CA ISIN."""
+    out = set()
+    for v in (pos["cusip"], pos["isin"]):
+        if v and v.strip():
+            out.add(v.strip().upper())
+    isin = (pos["isin"] or "").strip().upper()
+    if len(isin) == 12 and isin[:2] in ("US", "CA"):
+        out.add(isin[2:11])
+    return out
+
+
+def _has(text: str | None, banned: set[str]) -> bool:
+    up = (text or "").upper()
+    return any(b in up for b in banned)
+
+
+def _strip(text: str | None, banned: set[str]) -> str | None:
+    for b in banned:
+        text = re.sub(re.escape(b), "", text or "", flags=re.I)
+    text = " ".join((text or "").split())
+    return text or None
 
 
 def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     a = asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"])
     k = _key(ctx, pos)
-    sec = ctx.security(k) or {}
+    sec = ctx.security(k) or {}  # looked up under the original key, before any rewrite below
+    banned = _banned(pos)
+    if _has(k, banned) or (k.startswith("U:") and k == f"U:{pos['isin'] or pos['cusip']}"):
+        k = f"U:{pos['series_key']}:{pos['n']}"
     c = sec.get("country") or pos["country"] or None
+    t = sec.get("ticker") or pos["m_ticker"] or pos["ticker"] or None
+    sector = sec.get("sector")
     row = {"k": k, "a": a, "w": weight, "via": via, "c": c,
-           "n": sec.get("name") or pos["name"] or pos["title"] or None,
-           "t": sec.get("ticker") or pos["m_ticker"] or pos["ticker"] or None,
-           "sec": sec.get("sector") or None, "sz": sec.get("size") or None,
+           "n": _strip(sec.get("name") or pos["name"] or pos["title"], banned),
+           "t": None if _has(t, banned) else t,
+           "sec": sector if sector in classify.SECTORS else None, "sz": sec.get("size") or None,
            "ss": (sec["size"] + sec["style"]) if sec.get("size") and sec.get("style") else None,
            "bt": None}
     if a == "bond":
@@ -168,18 +198,19 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     return row
 
 
-def _expand(ctx: _Ctx, series: str, weight: float, depth: int, visited: frozenset, via: str | None, rows: list, fof: dict) -> None:
+def _expand(ctx: _Ctx, series: str, weight: float, depth: int, visited: frozenset, via: str | None, rows: list, fof: dict, banned: set) -> None:
     for pos in ctx.positions(series):
         w = float(pos["pct"]) if pos["pct"] is not None else None
         if w is None:
             continue
         w *= weight
+        banned |= _banned(pos)
         if asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"]) == "fund" and depth < MAX_DEPTH:
             child = ctx.child_of(pos, series)
             if child and child not in visited:
                 if depth == 0:
                     fof[child] = fof.get(child, 0.0) + w
-                _expand(ctx, child, w, depth + 1, visited | {child}, via or child, rows, fof)
+                _expand(ctx, child, w, depth + 1, visited | {child}, via or child, rows, fof, banned)
                 continue
         rows.append(_row(ctx, pos, w, via))
 
@@ -248,7 +279,8 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
         raise KeyError(series_key)
     rows: list[dict] = []
     fof: dict[str, float] = {}
-    _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof)
+    banned: set[str] = set()
+    _expand(ctx, series_key, 1.0, 0, frozenset({series_key}), None, rows, fof, banned)
 
     rem = 1.0 - sum(r["w"] for r in rows)
     x = _exposures(rows, rem)
@@ -278,7 +310,7 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
     total_long = sum(x["alloc"]["long"].values())
     deriv = [abs(r["w"]) for r in rows if r["a"] == "derivative"]
     partial = sum(deriv) >= PARTIAL_DERIVATIVES or (rem >= PARTIAL_CASH and bool(deriv))
-    return {
+    doc = {
         "s": series_key, "n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
         "url": fund["url"], "na": fund["net_assets"],
         "cov": _r(1 - x["alloc"]["long"][NC] / total_long) if total_long else None,
@@ -286,6 +318,10 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None) -> dict:
         "fof": [{"s": c, "w": _r(w), "asof": ctx.funds[c]["report_date"]} for c, w in sorted(fof.items())],
         "x": x, "pos": pos, "other": _r(other), "alt": None,
     }
+    text = json.dumps(doc).upper()
+    if any(b in text for b in banned):  # last line of defence: never publish a CUSIP or ISIN
+        raise ValueError(f"{series_key}: document still carries a CUSIP or ISIN")
+    return doc
 
 
 def all_funds(conn) -> Iterator[tuple[str, dict]]:

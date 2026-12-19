@@ -232,3 +232,105 @@ def test_all_funds_skips_a_broken_fund(db):
     add_position(db, "BAD", name="B", country="US", pct="oops")
     add_position(db, "ZOK", name="C", country="US", pct=0.5)
     assert [s for s, _ in all_funds(db)] == ["GOOD", "ZOK"]
+
+
+# ---- fix round 1 ----
+
+def test_figi_shared_by_two_leis_stays_unmapped(db):
+    for ident in ("JP0000000001", "JP0000000002", "JP0000000003"):
+        add_idmap(db, ident, figi="BBG000SHARED", name="Shared Co")
+    add_position(db, "A", name="Shared Co", lei=TOYOTA_LEI, isin="JP0000000001", pct=0.1)
+    add_position(db, "B", name="Shared Co", lei=AAPL_LEI, isin="JP0000000002", pct=0.1)
+    add_position(db, "C", name="Shared Co", lei=None, isin="JP0000000003", pct=0.1)
+    assert [p["k"] for p in build_fund(db, "C")["pos"]] == ["N:SHARED"]  # normal chain, not either LEI
+    assert [p["k"] for p in build_fund(db, "A")["pos"]] == [TOYOTA_LEI]
+
+
+def _all_text(doc):
+    return json.dumps(doc)
+
+
+def test_name_embedding_cusip_is_scrubbed(db):
+    add_position(db, "F", name="Foo 123456789 Corp", cusip="123456789", pct=0.4)
+    doc = build_fund(db, "F")
+    assert "123456789" not in _all_text(doc)
+    assert doc["pos"][0]["n"] == "Foo Corp" and doc["pos"][0]["k"] == "U:F:1"
+
+
+def test_ticker_equal_to_cusip_is_dropped(db):
+    add_position(db, "F", name="Foo", lei=AAPL_LEI, cusip="123456789", ticker="123456789", pct=0.4)
+    row = build_fund(db, "F")["pos"][0]
+    assert "t" not in row and row["k"] == AAPL_LEI
+
+
+def test_isin_only_position_with_cusip_part_in_name(db):
+    add_position(db, "F", name="Apple 037833100 Inc", isin="US0378331005", pct=0.4)
+    doc = build_fund(db, "F")
+    text = _all_text(doc)
+    assert "037833100" not in text and "US0378331005" not in text
+    assert doc["pos"][0]["n"] == "Apple Inc"
+
+
+def test_name_that_is_only_an_identifier_is_omitted(db):
+    add_position(db, "F", name="123456789", cusip="123456789", pct=0.4)
+    assert "n" not in build_fund(db, "F")["pos"][0]
+
+
+def test_final_check_raises_and_all_funds_skips(db):
+    add_fund(db, "BADNAME", name="Fund 123456789")
+    add_position(db, "BADNAME", name="Foo", cusip="123456789", pct=0.5)
+    add_position(db, "GOOD", name="Foo", pct=0.5)
+    with pytest.raises(ValueError):
+        build_fund(db, "BADNAME")
+    assert [s for s, _ in all_funds(db)] == ["GOOD"]
+
+
+def test_classified_u_key_keeps_its_sector(db):
+    add_position(db, "F", name="Foo", cusip="123456789", sector="energy", country="US", pct=0.5)
+    # security row is stored under the pre-rewrite key (N:FOO here); the row keeps its sector
+    doc = build_fund(db, "F")
+    assert doc["pos"][0]["sec"] == "energy"
+    db.execute("DELETE FROM positions"); db.execute("DELETE FROM securities")
+    add_position(db, "G", name=None, cusip="987654321", sector="energy", country="US", pct=0.5)
+    row = build_fund(db, "G")["pos"][0]
+    assert row["k"] == "U:G:1" and row["sec"] == "energy"
+
+
+def test_unknown_sector_is_omitted_and_not_classified(db):
+    add_position(db, "F", name="Foo", sector="astrology", country="US", pct=0.5)
+    doc = build_fund(db, "F")
+    assert "sec" not in doc["pos"][0] and doc["x"]["sector"]["not_classified"] == pytest.approx(1.0)
+
+
+def test_depth_leaf_at_level_3_reached_level_4_not(db):
+    for i in range(4):
+        link(db, f"L{i}", f"L{i + 1}")
+    add_position(db, "L3", name="Reached", lei=AAPL_LEI, pct=0.8)
+    add_position(db, "L4", name="TooDeep", lei=GOOGL_LEI, pct=1.0)
+    doc = build_fund(db, "L0")
+    keys = {p["k"] for p in doc["pos"]}
+    assert AAPL_LEI in keys and GOOGL_LEI not in keys
+    assert next(p for p in doc["pos"] if p["k"] == AAPL_LEI)["p"] == pytest.approx(0.5 ** 3 * 0.8)  # 0.1
+
+
+def test_negative_remainder_goes_to_short_cash(db):
+    add_position(db, "F", name="A", country="US", pct=1.2)
+    a = build_fund(db, "F")["x"]["alloc"]
+    assert a["short"]["cash"] == pytest.approx(0.2) and a["long"]["cash"] == 0 and a["net"]["cash"] == pytest.approx(-0.2)
+
+
+def test_bond_without_issuer_category_is_not_classified_in_bondmix(db):
+    add_position(db, "B", name="Mystery", asset_cat="DBT", issuer_cat=None, pct=0.5)
+    mix = build_fund(db, "B")["x"]["bondmix"]
+    assert mix["not_classified"] == pytest.approx(1.0) and mix["corporate"] == 0
+
+
+def test_cycle_weights_and_leftover_fund_row(db):
+    link(db, "A", "B")
+    link(db, "B", "A")
+    doc = build_fund(db, "A")
+    funds = [p for p in doc["pos"] if p["a"] == "fund"]
+    assert len(funds) == 1 and funds[0]["p"] == pytest.approx(0.25) and funds[0]["via"] == "B"
+    assert [f["s"] for f in doc["fof"]] == ["B"]
+    assert doc["x"]["alloc"]["long"]["not_classified"] == pytest.approx(0.25)
+    assert doc["x"]["alloc"]["long"]["cash"] == pytest.approx(0.75)
