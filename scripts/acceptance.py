@@ -33,7 +33,7 @@ SPEC: dict[str, dict] = {
     "ARTY": {"count": 65, "net": 0.0047, "alt_ok": True},   # SEC's 65, or the TickerInside file when fresher (alt set)
     "GFIRX": {"partial": True, "gross": 0.0165, "net": 0.0091},
     "FMIHX": {"count": 25, "net": 0.0084},
-    "VADAX": {"count": 509, "net": 0.0053, "fl": 0.055},
+    "VADAX": {"count": 509, "net": 0.0052, "fl": 0.055},
     "FSCHX": {"count": 30, "net": 0.0068},
     "AGTHX": {"net": 0.0058, "fl": 0.0575},
     "FXAIX": {"net": 0.00015},
