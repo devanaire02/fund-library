@@ -1,0 +1,125 @@
+import json
+import math
+
+import pytest
+
+from pipeline import publish, rollup, taxdata
+from pipeline.publish import file_name, write_site
+from tests.conftest import CLASS_WITHOUT_FEES
+
+
+def test_file_name():
+    assert file_name("C:884394") == "h/C_884394.json" and file_name("S000012762") == "h/S000012762.json"
+
+
+def test_site_never_carries_cusip_or_isin(built_db, tmp_path):
+    write_site(built_db, tmp_path, sources={})
+    ids = {r[0] for r in built_db.execute("select cusip from positions union select isin from positions") if r[0]}
+    assert ids                                               # the fixtures do carry identifiers
+    for f in tmp_path.rglob("*.json"):
+        text = f.read_text()
+        assert '"cusip"' not in text and '"isin"' not in text
+        assert not any(i in text for i in ids), f
+
+
+def test_unknown_fee_is_absent_not_zero(built_db, tmp_path):
+    write_site(built_db, tmp_path, sources={})
+    fees = json.loads((tmp_path / "fees.json").read_text())
+    assert CLASS_WITHOUT_FEES not in fees
+    assert fees and all(v["g"] != 0 or v["g"] is None for v in fees.values())
+
+
+def test_manifest_shape(built_db, tmp_path):
+    m = write_site(built_db, tmp_path, sources={"sec_nport": {"ok": True}})
+    assert m["schema"] == 1 and set(m) >= {"version", "built", "sources", "counts"}
+    assert json.loads((tmp_path / "manifest.json").read_text()) == m
+    assert m["sources"]["sec_nport"] == {"ok": True}
+    assert m["sources"]["tickerinside"]["attribution"] == "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0"
+    assert set(m["counts"]) == {"tickers", "funds", "fees", "securities", "dropped"} and m["counts"]["dropped"] == 0
+    assert m["built"].endswith("Z") and m["version"].endswith(".0")
+
+
+def test_version_uses_run_number(built_db, tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_RUN_NUMBER", "17")
+    assert write_site(built_db, tmp_path, sources={})["version"].endswith(".17")
+
+
+def test_files_match_the_schema(built_db, tmp_path):
+    write_site(built_db, tmp_path, sources={})
+    tk = json.loads((tmp_path / "tickers.json").read_text())
+    assert tk["VTI"]["k"] == "etf" and tk["VTI"]["s"] == "S000002848" and tk["VTI"]["n"]
+    assert tk["GLD"]["asset"] == "gold" and "asset" not in tk["VTI"]
+    fees = json.loads((tmp_path / "fees.json").read_text())
+    assert set(next(iter(fees.values()))) == {"g", "n", "wv", "we", "b1", "af", "fl", "dl", "to", "x10", "ib", "d", "url", "src"}
+    assert (tmp_path / "h" / "S000012762.json").exists()
+    doc = json.loads((tmp_path / "h" / "S000012762.json").read_text())
+    assert doc["s"] == "S000012762" and "pos" in doc
+    tax = json.loads((tmp_path / "tax.json").read_text())
+    assert any("tcr" in v for v in tax.values())
+    html = (tmp_path / "index.html").read_text()
+    assert html.count("<p>") == 1 and "TickerInside" in html and "Fidelity" not in html
+
+
+def test_site_is_rebuilt_from_empty(built_db, tmp_path):
+    (tmp_path / "h").mkdir()
+    (tmp_path / "h" / "OLD.json").write_text("{}")
+    write_site(built_db, tmp_path, sources={})
+    assert not (tmp_path / "h" / "OLD.json").exists()
+
+
+def _with_extra(monkeypatch, docs):
+    real = rollup.all_funds
+
+    def gen(conn, today=None):
+        yield from real(conn, today)
+        yield from docs
+    monkeypatch.setattr(publish.rollup, "all_funds", gen)
+
+
+def test_h_doc_with_identifier_in_a_name_is_dropped_and_counted(built_db, tmp_path, monkeypatch):
+    cusip = built_db.execute("select cusip from positions where length(cusip) = 9 limit 1").fetchone()[0]
+    bad = {"s": "S999999999", "n": f"Fund {cusip.lower()} shares", "pos": [], "x": {}}
+    leak_isin = {"s": "S999999998", "n": "Fine", "pos": [{"k": "k", "n": "A" + cusip + "Z"}]}
+    ok = {"s": "S999999997", "n": "Fine fund", "pos": [], "url": f"https://example.com/{cusip}"}   # a url is exempt
+    _with_extra(monkeypatch, [("S999999999", bad), ("S999999998", leak_isin), ("S999999997", ok)])
+    m = write_site(built_db, tmp_path, sources={})
+    assert m["counts"]["dropped"] == 2
+    assert not (tmp_path / "h" / "S999999999.json").exists() and not (tmp_path / "h" / "S999999998.json").exists()
+    assert (tmp_path / "h" / "S999999997.json").exists() and (tmp_path / "h" / "S000012762.json").exists()
+    assert m["counts"]["funds"] == len(list((tmp_path / "h").glob("*.json")))
+
+
+def test_cusip_inside_a_us_isin_is_banned(built_db, tmp_path, monkeypatch):
+    built_db.execute("UPDATE positions SET isin = 'US0378331005' WHERE series_key = 'S000012762' AND n = 1")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x 037833100 y", "pos": []})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 1
+
+
+def test_nan_in_an_h_doc_drops_it(built_db, tmp_path, monkeypatch):
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "na": float("nan")})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 1
+
+
+def test_isin_key_in_a_global_file_raises(built_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(taxdata, "doc", lambda conn: {"C1": {"isin": "x"}})
+    with pytest.raises(ValueError):
+        write_site(built_db, tmp_path, sources={})
+
+
+def test_cusip_key_nested_in_an_h_doc_drops_it(built_db, tmp_path, monkeypatch):
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "pos": [{"cusip": "x"}]})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 1
+
+
+@pytest.mark.parametrize("bad", [float("nan"), math.inf, -math.inf])
+def test_non_finite_number_in_a_global_file_raises(built_db, tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(taxdata, "doc", lambda conn: {"C1": {"yld": bad}})
+    with pytest.raises(ValueError):
+        write_site(built_db, tmp_path, sources={})
+
+
+def test_identifier_in_a_ticker_name_raises(built_db, tmp_path):
+    cusip = built_db.execute("select cusip from positions where length(cusip) = 9 limit 1").fetchone()[0]
+    built_db.execute("UPDATE tickers SET name = ? WHERE ticker = 'VTI'", (f"Total {cusip} Fund",))
+    with pytest.raises(ValueError):
+        write_site(built_db, tmp_path, sources={})

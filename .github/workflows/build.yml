@@ -1,0 +1,39 @@
+name: Build library
+on:
+  schedule: [{cron: '47 9 * * *'}]          # daily, about 4:47 am ET
+  workflow_dispatch: {inputs: {cold: {type: boolean, default: false}}}
+permissions: {contents: write, pages: write, id-token: write}
+concurrency: {group: build, cancel-in-progress: false}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r requirements.txt -r requirements-dev.txt && python -m pytest -q
+      - uses: actions/cache/restore@v4
+        with: {path: state, key: 'state-v1-${{ github.run_id }}', restore-keys: 'state-v1-'}
+      - run: python -u -m pipeline.build ${{ inputs.cold && '--cold' || '' }}
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}
+          TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with: {path: state, key: 'state-v1-${{ github.run_id }}'}
+      - uses: actions/upload-pages-artifact@v3
+        with: {path: site}
+      - run: |
+          git config user.name "fund-library-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json && (git diff --cached --quiet || git commit -m "Library build $(date -u +%F)")
+          git pull --rebase origin "$GITHUB_REF_NAME" && git push origin HEAD:"$GITHUB_REF_NAME"
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: {name: github-pages, url: '${{ steps.d.outputs.page_url }}'}
+    steps:
+      - id: d
+        uses: actions/deploy-pages@v4

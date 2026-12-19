@@ -1,7 +1,68 @@
 # A.A.I. fund library
 
-A free, scheduled library of fund holdings, costs and tax inputs built from SEC filings. Work in progress.
+A free library of fund holdings, costs and tax inputs for client-education tools. A Python pipeline runs once a day on
+GitHub Actions, keeps its working state in SQLite (carried between runs by the Actions cache) and publishes static JSON
+on GitHub Pages. Nothing is committed except `version.json`.
 
-- Design: `docs/design.md`. Plan: `docs/plan.md`.
-- Tests: `python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt && .venv/bin/python -m pytest`
-- Source check: `SEC_USER_AGENT` is a tool name plus a contact email (stored as a repo secret); `python -m pipeline.probe` (also the `probe` GitHub workflow).
+Published at `https://devanaire02.github.io/fund-library/`.
+
+## Sources
+
+SEC EDGAR (N-PORT holdings, prospectus fee and return data, company facts, ticker files), TickerInside for fresher ETF
+holdings (credit: "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0"), OpenFIGI for identifier mapping,
+GLEIF and Wikidata for country and industry, Tiingo for trailing yields (prices are used to calculate, never published).
+
+## Published files (schema 1)
+
+Every ratio is a decimal fraction (`0.0003` is 0.03%). Dates are `YYYY-MM-DD`; timestamps are UTC with `Z`. A value that
+is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not even inside a name.
+
+| File | What it holds |
+| --- | --- |
+| `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution` where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `dropped`) |
+| `tickers.json` | ticker to `{s: series, c: class, k: etf/mf/mmf/trust/cef/interval/etn, n: name, asset?}` |
+| `fees.json` | class id to `{g gross, n net, wv waiver, we waiver end, b1 12b-1, af acquired-fund fees, fl front load, dl deferred load, to turnover, x10 cost on $10,000 in year 1, ib interest on borrowings, d date, url, src}`; a class with no fee data is absent |
+| `tax.json` | class id to `{tcr: {1,5,10}, d, mix, yld, yld_asof}` (tax cost ratios, the tax mix of distributions, trailing yield) |
+| `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header, `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
+| `index.html` | a one-paragraph description |
+
+A fund document that would carry a CUSIP or ISIN, or a number that is not finite, is dropped rather than published and
+is counted in `manifest.counts.dropped`. The same problem in a global file stops the build.
+
+## Schedule
+
+`.github/workflows/build.yml` runs daily at 09:47 UTC (about 4:47 am ET) and on demand (`cold` loads the latest quarterly
+bulk set even if none is due). It runs the tests, restores the cached state, runs `python -m pipeline.build`, saves the
+state, deploys `site/` to Pages and commits `version.json`. A failing step prints `::warning::` and the run carries on
+with the last good data; the build fails only if publishing fails or the database has no funds.
+
+Locally: `python -m pipeline.build [--cold] [--only STEP]`, where STEP is one of `tickers, bulk, catch_up, fees,
+identify, classify, style, fresh, yields, publish`.
+
+## Secrets
+
+Set with `gh secret set NAME -R devanaire02/fund-library`; never commit them.
+
+- `SEC_USER_AGENT`: required. A tool name plus a way to reach the owner, sent on every SEC request.
+- `OPENFIGI_API_KEY`: optional. Without it identifier mapping is about 100 times slower.
+- `TIINGO_API_KEY`: optional. Without it trailing yields are skipped (`sources.tiingo.skipped`).
+
+## Adding an override
+
+`data/overrides.json` holds hand entries for what the SEC data misses (funds that file no prospectus data, such as
+some trusts and older ETFs). Under `funds`, key by ticker:
+
+```json
+"SPY": {"kind": "etf", "series_key": "C:884394", "cik": "884394", "name": "SPDR S&P 500 ETF Trust",
+        "fees": {"gross": 0.000945, "net": 0.000945}, "src": "https://www.sec.gov/…", "checked": "2026-12-19"}
+```
+
+Fees are decimal fractions, `src` is the page they came from and `checked` the date. An override wins over the SEC row
+and is published with `src: "override"`. `data/taxmix.json`, `data/sector_fixes.json`, `data/regions.json` and the other
+files in `data/` work the same way: each entry names its source and the date it was checked.
+
+## Development
+
+`python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt && .venv/bin/python -m pytest`
+
+Design: `docs/design.md`. Plan: `docs/plan.md`. Source check: `python -m pipeline.probe` (also the `probe` workflow).

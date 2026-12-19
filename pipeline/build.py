@@ -1,0 +1,186 @@
+"""The daily run: `python -m pipeline.build [--cold] [--only STEP]`.
+
+Each step is wrapped. A failure prints `::warning::{step}: {error}`, marks that step's source `ok: false` and the
+run carries on with the last good data. Exit 1 only when publishing fails or the database has no funds.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from pipeline import classify, fees, fresh, holdings, identify, net, publish, store, style, taxdata, tickers
+
+log = logging.getLogger(__name__)
+
+STEPS = ("tickers", "bulk", "catch_up", "fees", "identify", "classify", "style", "fresh", "yields", "publish")
+DB_PATH = "state/library.db"
+SITE = Path("site")
+TMP = Path("state/tmp")
+# which published source each part of a step speaks for
+SOURCE_OF = {"tickers": "sec_nport", "bulk": "sec_nport", "catch_up": "sec_nport", "fees": "sec_rr", "identify": "openfigi",
+             "classify": "sec_nport", "classify.gleif": "gleif", "classify.wikidata": "wikidata", "style": "sec_facts",
+             "fresh": "tickerinside", "yields": "tiingo"}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _warn(step: str, err: BaseException) -> None:
+    print(f"::warning::{step}: {err}", flush=True)
+
+
+class Run:
+    """The state of one invocation: the date, the database, and which sources failed."""
+
+    def __init__(self, conn, today: date):
+        self.conn, self.today = conn, today
+        self.failed: set[str] = set()
+        self.skipped_tiingo = False
+
+    def guard(self, step: str, fn, *args, **kw):
+        """Run one part of a step; on any failure warn, mark its source and return None."""
+        try:
+            return fn(*args, **kw)
+        except Exception as e:
+            _warn(step, e)
+            log.exception("step %s failed", step)
+            self.failed.add(SOURCE_OF[step])
+            return None
+
+
+def latest_bulk_url() -> str | None:
+    """The newest quarterly N-PORT set the SEC has posted, whatever has been loaded."""
+    y, n = holdings._today().year, (holdings._today().month - 1) // 3 + 1
+    for _ in range(holdings.COLD_START_QUARTERS):
+        url = holdings.BULK_URL.format(q=f"{y}q{n}")
+        try:
+            net.head(url)
+            return url
+        except net.FetchError as e:
+            if e.status != 404:
+                raise
+        y, n = (y - 1, 4) if n == 1 else (y, n - 1)
+    return None
+
+
+def step_bulk(run: Run, cold: bool) -> None:
+    url = latest_bulk_url() if cold else holdings.bulk_due(run.conn)
+    if not url:
+        return
+    dest = TMP / url.rsplit("/", 1)[1]
+    try:
+        net.download(url, dest)
+        holdings.load_bulk(run.conn, dest)
+    finally:
+        dest.unlink(missing_ok=True)
+
+
+def step_classify(run: Run) -> None:
+    conn = run.conn
+    run.guard("classify", classify.build_securities, conn)
+    run.guard("classify", classify.sic_refresh, conn)
+    run.guard("classify.gleif", classify.gleif_refresh, conn)
+    run.guard("classify.wikidata", classify.wikidata_refresh, conn)
+    run.guard("classify", classify.assign, conn)
+
+
+def sources_doc(run: Run) -> dict:
+    """The manifest's `sources`, from this run's failures and the progress marks kept in the database."""
+    conn, get = run.conn, store.get_meta
+    saved = json.loads(get(conn, "source_ok") or "{}")
+    ok = {k: v and k not in run.failed for k, v in saved.items()}
+    names = ("sec_nport", "sec_rr", "tickerinside", "openfigi", "gleif", "wikidata", "tiingo", "sec_facts")
+    ok = {k: ok.get(k, True) and k not in run.failed for k in names}
+    store.set_meta(conn, "source_ok", json.dumps(ok))
+
+    def put(d, **kw):
+        d.update({k: v for k, v in kw.items() if v is not None})
+        return d
+    try:
+        backlog = len(identify.pending(conn, 10**6))
+    except Exception as e:
+        _warn("backlog", e)
+        backlog = None
+    accepted = conn.execute("SELECT count(*) FROM fresh WHERE accepted = 1").fetchone()[0]
+    tiingo = {"ok": ok["tiingo"]}
+    if run.skipped_tiingo:
+        tiingo["skipped"] = "no key"
+    return {"sec_nport": put({"ok": ok["sec_nport"]}, through=get(conn, "daily_through"), bulk=get(conn, "bulk_loaded")),
+            "sec_rr": put({"ok": ok["sec_rr"]}, through=get(conn, "rr_loaded")),
+            "tickerinside": {"ok": ok["tickerinside"], "accepted": accepted, "attribution": publish.ATTRIBUTION},
+            "openfigi": put({"ok": ok["openfigi"]}, backlog=backlog),
+            "gleif": {"ok": ok["gleif"]}, "wikidata": {"ok": ok["wikidata"]}, "tiingo": tiingo,
+            "sec_facts": put({"ok": ok["sec_facts"]}, month=get(conn, "style_month"))}
+
+
+def step_publish(run: Run) -> bool:
+    manifest = publish.write_site(run.conn, SITE, sources_doc(run), today=run.today)
+    Path("version.json").write_text(json.dumps({"version": manifest["version"], "built": manifest["built"],
+                                                "counts": manifest["counts"]}, indent=1) + "\n", encoding="utf-8")
+    print(f"published {manifest['version']}: {manifest['counts']}", flush=True)
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="pipeline.build")
+    ap.add_argument("--cold", action="store_true", help="load the latest quarterly bulk set even if none is due")
+    ap.add_argument("--only", choices=STEPS, help="run just this step")
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+    now = _now()
+    conn = store.connect(DB_PATH)
+    try:
+        run = Run(conn, now.date())
+        today = run.today
+        key = os.environ.get("TIINGO_API_KEY") or None
+        wanted = {args.only} if args.only else set(STEPS)
+
+        def step(name, fn, *a, **kw):
+            if name in wanted:
+                print(f"step {name}", flush=True)
+                run.guard(name, fn, *a, **kw)
+
+        step("tickers", tickers.refresh, conn)
+        step("bulk", step_bulk, run, args.cold)
+        step("catch_up", holdings.catch_up, conn, today)
+
+        step("fees", fees.refresh_monthly, conn)
+        if "fees" in wanted:       # the form index is posted the evening of its day, so ask for yesterday's
+            run.guard("fees", fees.refresh_daily, conn, today - timedelta(days=1))
+        step("identify", identify.run, conn, budget_s=1200)
+        if "classify" in wanted:
+            print("step classify", flush=True)
+            step_classify(run)
+        step("style", style.refresh, conn, today=today)
+        step("fresh", fresh.refresh, conn, budget_s=1800, today=today)
+        if "yields" in wanted:
+            if key is None:
+                run.skipped_tiingo = True
+            else:
+                step("yields", taxdata.yields_refresh, conn, key, max_requests=25, today=today)
+        if "publish" not in wanted:
+            return 0
+        if conn.execute("SELECT 1 FROM funds LIMIT 1").fetchone() is None:
+            print("::error::the database has no funds; nothing published", flush=True)
+            return 1
+        print("step publish", flush=True)
+        try:
+            step_publish(run)
+        except Exception as e:
+            print(f"::error::publish: {e}", flush=True)
+            log.exception("publish failed")
+            return 1
+        return 0
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
