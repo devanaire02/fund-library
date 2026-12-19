@@ -1,0 +1,703 @@
+{
+ "_about": "Hand-kept table of each large fund's tax character for tax year 2025, taken from the fund families' own supplemental tax information (ICI primary-layout tables, year-end tax supplements and qualified-dividend, Section 199A and foreign-tax summaries). qdi = share of ordinary dividends that is qualified dividend income; s199a = share of ordinary dividends that is Section 199A (REIT) dividends; ftc_pct = foreign tax paid / total distributions for the year (per share); ltcg and stcg = long- and short-term capital-gain distributions paid in 2025 / the fund's NAV per share on 2025-12-31. All values are decimal fractions. A field is left out when the source does not give it, and ltcg/stcg are written only when the source shows no such distribution (0), because year-end NAV is not in these documents. Muni funds whose dividends are almost all exempt interest have no qdi or s199a. One entry per fund (share classes of one fund share an entry); VNQ uses the Vanguard Real Estate Index Fund Admiral row, the same fund. Entries are refreshed each February from fund families' supplemental tax information.",
+ "funds": {
+  "VTI": {
+   "qdi": 0.9358,
+   "s199a": 0.0642,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "VOO": {
+   "qdi": 0.9716,
+   "s199a": 0.0284,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VXUS": {
+   "qdi": 0.585,
+   "s199a": 0.0,
+   "ftc_pct": 0.0711,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "BND": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "VUG": {
+   "qdi": 0.9952,
+   "s199a": 0.0048,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VTV": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VEA": {
+   "qdi": 0.6629,
+   "s199a": 0.0,
+   "ftc_pct": 0.0646,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VWO": {
+   "qdi": 0.3462,
+   "s199a": 0.0,
+   "ftc_pct": 0.1093,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "VNQ": {
+   "qdi": 0.0226,
+   "s199a": 0.9382,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "BNDX": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0017,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VIG": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "VYM": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VO": {
+   "qdi": 0.8901,
+   "s199a": 0.1099,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VBR": {
+   "qdi": 0.7648,
+   "s199a": 0.2074,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VBK": {
+   "qdi": 0.7136,
+   "s199a": 0.2864,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VCIT": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VGIT": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VGSH": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "BSV": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "BIV": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VWELX": {
+   "qdi": 0.2122,
+   "s199a": 0.0074,
+   "ftc_pct": 0.0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VTIP": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VWITX": {
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VWAHX": {
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VT": {
+   "qdi": 0.7478,
+   "s199a": 0.0255,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VV": {
+   "qdi": 0.9817,
+   "s199a": 0.0183,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-19"
+  },
+  "VEU": {
+   "qdi": 0.5934,
+   "s199a": 0.0,
+   "ftc_pct": 0.0826,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VXF": {
+   "qdi": 0.7185,
+   "s199a": 0.2023,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VMBS": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VFIFX": {
+   "qdi": 0.59,
+   "s199a": 0.0,
+   "ftc_pct": 0.0388,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VPMAX": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "VTHRX": {
+   "qdi": 0.3062,
+   "s199a": 0.0,
+   "ftc_pct": 0.0142,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025_REIT.pdf",
+   "checked": "2026-12-19"
+  },
+  "IVV": {
+   "qdi": 0.9512,
+   "s199a": 0.039,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IEFA": {
+   "qdi": 0.6962,
+   "s199a": 0.0,
+   "ftc_pct": 0.0519,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IEMG": {
+   "qdi": 0.3482,
+   "s199a": 0.0,
+   "ftc_pct": 0.1065,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "AGG": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IJH": {
+   "qdi": 0.7843,
+   "s199a": 0.1322,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IJR": {
+   "qdi": 0.7521,
+   "s199a": 0.1424,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IWM": {
+   "qdi": 0.7388,
+   "s199a": 0.159,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IWF": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IWD": {
+   "qdi": 0.9884,
+   "s199a": 0.0116,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "TLT": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "LQD": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "HYG": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "MUB": {
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "TIP": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "ITOT": {
+   "qdi": 0.9295,
+   "s199a": 0.0445,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "IEF": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "year": 2025,
+   "src": "https://www.ishares.com/us/literature/tax-information/2025-ishares-distribution-summary-stamped.pdf",
+   "checked": "2026-12-19",
+   "src2": "https://www.ishares.com/us/literature/tax-information/2025-ishares-qdi-summary-stamped.pdf"
+  },
+  "SPY": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "SPDW": {
+   "qdi": 0.5582,
+   "s199a": 0.0,
+   "ftc_pct": 0.0427,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "SDY": {
+   "qdi": 0.9713,
+   "s199a": 0.0287,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "XLK": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "XLE": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "XLV": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "XLF": {
+   "qdi": 1.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "SPAB": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-19"
+  },
+  "AGTHX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "AIVSX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "ANWPX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "AWSHX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "ANCFX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "CWGIX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "AEPGX": {
+   "qdi": 0.5296,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "AMECX": {
+   "qdi": 0.5205,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "CAIBX": {
+   "qdi": 0.709,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "ABALX": {
+   "qdi": 0.4194,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "ABNDX": {
+   "qdi": 0.001,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "SMCWX": {
+   "qdi": 0.8827,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "NEWFX": {
+   "qdi": 0.8844,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "AMRMX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.capitalgroup.com/individual/service-and-support/tax-center/2025-year-end-distributions.html",
+   "checked": "2026-12-19"
+  },
+  "FXAIX": {
+   "qdi": 0.9555,
+   "stcg": 0,
+   "s199a": 0.0445,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "FSKAX": {
+   "qdi": 0.9301,
+   "stcg": 0,
+   "s199a": 0.0699,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "FTIHX": {
+   "qdi": 0.6647,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "FPURX": {
+   "qdi": 0.2866,
+   "stcg": 0,
+   "s199a": 0.0064,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "FSPSX": {
+   "qdi": 0.7553,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "FEQIX": {
+   "qdi": 1.0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
+   "checked": "2026-12-19",
+   "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  }
+ }
+}
