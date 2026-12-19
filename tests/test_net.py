@@ -1,0 +1,70 @@
+import time
+
+import pytest
+
+from pipeline import net
+
+
+class FakeResp:
+    def __init__(self, status, body, headers=None):
+        self.status = status
+        self._body = body
+        self.headers = headers or {}
+
+    def read(self):
+        return self._body
+
+
+def test_sec_requires_user_agent(monkeypatch):
+    monkeypatch.delenv("SEC_USER_AGENT", raising=False)
+    with pytest.raises(RuntimeError, match="SEC_USER_AGENT"):
+        net.get("https://www.sec.gov/files/company_tickers_mf.json")
+
+
+def test_throttle_spaces_sec_requests(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    stamps = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: stamps.append(time.monotonic()) or FakeResp(200, b"{}"))
+    for _ in range(3):
+        net.get("https://data.sec.gov/x")
+    assert stamps[2] - stamps[0] >= 0.39
+
+
+def test_retries_then_raises(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
+    calls = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: calls.append(1) or FakeResp(503, b""))
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://www.sec.gov/x")
+    assert e.value.status == 503 and len(calls) == 4
+
+
+def test_non_sec_host_uses_tool_agent(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(net, "_open", lambda req, timeout: seen.update(ua=req.get_header("User-agent")) or FakeResp(200, b"{}"))
+    net.get("https://api.gleif.org/x")
+    assert seen["ua"].startswith("aai-fund-library")
+
+
+def test_gunzips_when_server_sends_gzip(monkeypatch):
+    import gzip
+    monkeypatch.setattr(net, "_open", lambda req, timeout: FakeResp(200, gzip.compress(b'{"a":1}'), {"Content-Encoding": "gzip"}))
+    assert net.get_json("https://api.gleif.org/x") == {"a": 1}
+
+
+def test_404_is_not_retried(monkeypatch):
+    calls = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: calls.append(1) or FakeResp(404, b""))
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://api.gleif.org/x")
+    assert e.value.status == 404 and len(calls) == 1
+
+
+def test_retry_after_is_honored_and_capped(monkeypatch):
+    waits = []
+    monkeypatch.setattr(net, "_sleep", waits.append)
+    replies = iter([FakeResp(429, b"", {"Retry-After": "500"}), FakeResp(200, b"ok")])
+    monkeypatch.setattr(net, "_open", lambda req, timeout: next(replies))
+    assert net.get("https://api.gleif.org/x") == b"ok"
+    assert 60 in waits
