@@ -179,7 +179,7 @@ def test_budget_checked_before_each_batch(db_with_positions, monkeypatch):
 def test_issuer_key_openfigi_names_merge_without_lei():
     a = issuer_key({"lei": None, "name": "x"}, {"name": "ALPHABET INC-CL C", "figi": "F1", "ticker": "GOOG"})
     b = issuer_key({"lei": "N/A", "name": "y"}, {"name": "ALPHABET INC-CL A", "figi": "F2", "ticker": "GOOGL"})
-    assert a == b == "N:ALPHABET INC CL" or a == b == "N:ALPHABET"
+    assert a == b == "N:ALPHABET"
 
 
 def test_issuer_key_fallthrough_never_empty():
