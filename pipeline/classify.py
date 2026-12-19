@@ -1,0 +1,301 @@
+"""Securities: one row per stock issuer, with a sector, a country and a region.
+
+Sources, all free, none of them guessed:
+- sector: A.A.I.'s own fixes by ticker or issuer key, then the SEC industry code (SIC),
+  then Wikidata's industry for the company's ISIN. Nothing found means no sector (None).
+- country: the headquarters country in GLEIF, then the most common country N-PORT filings
+  give for the issuer. Nothing found means None.
+- region: from the country; no country means `not_classified`.
+
+Each refresh function runs inside a time budget, checks the clock before every request,
+writes after every request, and lets one failed request go: what is not yet done is
+simply still pending for the next run.
+
+GLEIF answers and Wikidata answers are kept in their own small tables (`gleif`,
+`wikidata`), so `assign` can be re-run at any time and always gives the same result
+from the same facts.
+"""
+from __future__ import annotations
+
+import collections
+import datetime as dt
+import functools
+import json
+import time
+import urllib.parse
+from pathlib import Path
+
+from pipeline import identify, net, store
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+
+SECTORS = ("technology", "communication", "healthcare", "financials", "real_estate", "energy", "utilities",
+           "consumer_defensive", "consumer_cyclical", "industrials", "basic_materials")
+NOT_CLASSIFIED = "not_classified"
+
+COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
+GLEIF_URL = "https://api.gleif.org/api/v1/lei-records?filter[lei]={leis}&page[size]=200"
+WIKIDATA_URL = "https://query.wikidata.org/sparql?format=json&query="
+GLEIF_BATCH = 200
+WIKIDATA_BATCH = 150
+
+_EXTRA_SCHEMA = """
+CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);
+CREATE TABLE IF NOT EXISTS wikidata(key TEXT PRIMARY KEY, sector TEXT, checked TEXT);
+"""
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _today() -> str:
+    return dt.date.today().isoformat()
+
+
+def _ensure(conn) -> None:
+    conn.executescript(_EXTRA_SCHEMA)
+
+
+@functools.cache
+def _data(name: str) -> dict:
+    return json.loads((DATA / name).read_text(encoding="utf-8"))
+
+
+def sector_for_sic(sic) -> str | None:
+    """A.A.I. sector for a 4-digit SEC industry code (string or number); None when unknown."""
+    text = str(sic).strip() if sic is not None else ""
+    if not text.isdigit():
+        return None
+    code = int(text)
+    for lo, hi, sector in _data("sic_sectors.json")["ranges"]:
+        if lo <= code <= hi:
+            return sector
+    return None
+
+
+def region_for(country: str | None) -> str:
+    """A.A.I. region for an ISO two-letter country; `not_classified` when unknown."""
+    return _data("regions.json")["regions"].get((country or "").strip().upper(), NOT_CLASSIFIED)
+
+
+def _fix_for(key: str, ticker: str | None) -> str | None:
+    fixes = _data("sector_fixes.json")["fixes"]
+    return fixes.get(key) or (fixes.get(ticker.upper()) if ticker else None)
+
+
+def _country(value) -> str | None:
+    text = (value or "").strip().upper()
+    return text if len(text) == 2 and text.isalpha() else None
+
+
+# ---- grouping positions into issuers ---------------------------------------------------------
+
+def _scan(conn) -> dict[str, dict]:
+    """Every held stock issuer, by issuer key, with what its positions say about it."""
+    rows = conn.execute(
+        """SELECT p.lei, p.name, p.title, p.isin, p.cusip, p.country, MIN(p.series_key), MIN(p.n), COUNT(*),
+                  m.figi, m.ticker, m.name, m.exch
+           FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip)
+           WHERE p.asset_cat IN ('EC', 'EP')
+           GROUP BY p.lei, p.name, p.title, p.isin, p.cusip, p.country, m.figi, m.ticker, m.name, m.exch""")
+    issuers: dict[str, dict] = {}
+    for lei, name, title, isin, cusip, country, series, n, count, figi, ticker, id_name, exch in rows:
+        if not (lei or name or title or isin or cusip):
+            continue                                    # nothing to tell this position from any other
+        idrow = {"figi": figi, "ticker": ticker, "name": id_name} if (figi or ticker or id_name) else None
+        pos = {"lei": lei, "name": name, "title": title, "isin": isin, "cusip": cusip, "series_key": series, "n": n}
+        try:
+            key = identify.issuer_key(pos, idrow)
+        except ValueError:
+            continue
+        info = issuers.setdefault(key, {"names": collections.Counter(), "countries": collections.Counter(),
+                                        "isins": set(), "listings": collections.Counter()})
+        label = (name or title or "").strip()
+        if label:
+            info["names"][label] += count
+        c = _country(country)
+        if c:
+            info["countries"][c] += count
+        if isin and identify.ISIN_RE.match(isin):
+            info["isins"].add(isin)
+        if ticker or figi:
+            info["listings"][(exch == "US", ticker, figi)] += count
+    return issuers
+
+
+def _top(counter: collections.Counter):
+    """Most common item; ties go to the smallest, so a rerun gives the same answer."""
+    return min(counter, key=lambda k: (-counter[k], k)) if counter else None
+
+
+def _listing(listings: collections.Counter) -> tuple[str | None, str | None]:
+    """(ticker, figi) of the preferred listing: a US one, one with a ticker, the most positions."""
+    if not listings:
+        return None, None
+    us, ticker, figi = min(listings, key=lambda k: (not k[0], k[1] is None, -listings[k], k[1] or "", k[2] or ""))
+    return ticker, figi
+
+
+def build_securities(conn) -> int:
+    """Upsert one row per issuer key from stock positions. Returns the number of rows written."""
+    _ensure(conn)
+    issuers = _scan(conn)
+    ciks: dict[str, str] = {}
+    if any(_listing(i["listings"])[0] for i in issuers.values()):
+        try:
+            for v in net.get_json(COMPANY_TICKERS_URL).values():
+                ciks.setdefault(str(v["ticker"]).upper(), str(v["cik_str"]))
+        except net.FetchError:
+            pass                                        # cik is only a convenience: try again next run
+    rows = []
+    for key, info in issuers.items():
+        ticker, figi = _listing(info["listings"])
+        lei = key if identify.LEI_RE.match(key) else None
+        rows.append((key, _top(info["names"]), ticker, figi, lei, ciks.get(ticker.upper()) if ticker else None))
+    with store.transaction(conn):
+        conn.executemany(
+            """INSERT INTO securities(key, name, ticker, figi, lei, cik) VALUES(?,?,?,?,?,?)
+               ON CONFLICT(key) DO UPDATE SET name = excluded.name,
+                 ticker = COALESCE(excluded.ticker, securities.ticker),
+                 figi = COALESCE(excluded.figi, securities.figi),
+                 lei = COALESCE(excluded.lei, securities.lei),
+                 cik = COALESCE(excluded.cik, securities.cik)""", rows)
+    return len(rows)
+
+
+# ---- the three refreshes ----------------------------------------------------------------------
+
+def sic_refresh(conn, budget_s: int = 900) -> int:
+    """Fetch the SEC industry code of every security that has a CIK and no code yet.
+
+    A code the SEC does not give (or a CIK it does not know) is stored as '' so it is not asked again.
+    Returns how many securities were settled.
+    """
+    _ensure(conn)
+    todo = conn.execute("SELECT key, cik FROM securities WHERE cik IS NOT NULL AND cik != '' AND sic IS NULL "
+                        "ORDER BY key").fetchall()
+    start, done = _now(), 0
+    for key, cik in todo:
+        if _now() - start >= budget_s:
+            break
+        sic = ""
+        if str(cik).isdigit():                          # anything else is no CIK: settled as no code
+            try:
+                sic = str(net.get_json(SUBMISSIONS_URL.format(cik=int(cik))).get("sic") or "").strip()
+            except net.FetchError as e:
+                if e.status != 404:
+                    continue                            # try again next run
+        conn.execute("UPDATE securities SET sic = ? WHERE key = ?", (sic, key))
+        done += 1
+    return done
+
+
+def gleif_refresh(conn, budget_s: int = 600) -> int:
+    """Look up the headquarters country of every security LEI not yet looked up. Returns LEIs settled."""
+    _ensure(conn)
+    todo = [r[0] for r in conn.execute(
+        "SELECT DISTINCT lei FROM securities WHERE lei IS NOT NULL AND lei NOT IN (SELECT lei FROM gleif) ORDER BY lei")]
+    start, done = _now(), 0
+    for i in range(0, len(todo), GLEIF_BATCH):
+        if _now() - start >= budget_s:
+            break
+        batch = todo[i:i + GLEIF_BATCH]
+        try:
+            resp = net.get_json(GLEIF_URL.format(leis=",".join(batch)))
+        except net.FetchError:
+            continue
+        records = resp.get("data") or []
+        if isinstance(records, dict):
+            records = [records]
+        found = {}
+        for rec in records:
+            attrs = rec.get("attributes") or {}
+            lei = (attrs.get("lei") or rec.get("id") or "").upper()
+            found[lei] = _country(((attrs.get("entity") or {}).get("headquartersAddress") or {}).get("country"))
+        with store.transaction(conn):                   # an LEI GLEIF did not return is recorded as asked, no answer
+            conn.executemany("INSERT OR REPLACE INTO gleif(lei, country, checked) VALUES(?,?,?)",
+                             [(lei, found.get(lei), _today()) for lei in batch])
+        done += len(batch)
+    return done
+
+
+def _industry_sector(qids) -> str | None:
+    """Sector most of a company's mapped industries agree on; a tie goes to the lowest item number."""
+    mapping = _data("wikidata_industries.json")["map"]
+    votes = [(mapping[q], int(q[1:])) for q in set(qids) if q in mapping]
+    counts = collections.Counter(s for s, _ in votes)
+    if not counts:
+        return None
+    return min(counts, key=lambda s: (-counts[s], min(n for t, n in votes if t == s)))
+
+
+def _sparql(isins: list[str]) -> str:
+    values = " ".join(f'"{i}"' for i in isins)
+    return "SELECT ?isin ?ind WHERE { VALUES ?isin {" + values + "} ?c wdt:P946 ?isin ; wdt:P452 ?ind }"
+
+
+def wikidata_refresh(conn, budget_s: int = 600) -> int:
+    """Ask Wikidata for the industry of securities no fix or SEC code settles. Returns securities asked about.
+
+    A security Wikidata does not know is still marked checked, so it is not asked again.
+    """
+    _ensure(conn)
+    issuers = _scan(conn)
+    todo = []                                           # (key, [isin, ...])
+    for key, ticker, sic in conn.execute(
+            "SELECT key, ticker, sic FROM securities WHERE wikidata_checked IS NULL ORDER BY key").fetchall():
+        isins = sorted(issuers.get(key, {}).get("isins", ()))[:3]
+        if isins and not _fix_for(key, ticker) and not sector_for_sic(sic):
+            todo.append((key, isins))
+    batches, current, size = [], [], 0
+    for key, isins in todo:
+        if current and size + len(isins) > WIKIDATA_BATCH:
+            batches.append(current)
+            current, size = [], 0
+        current.append((key, isins))
+        size += len(isins)
+    if current:
+        batches.append(current)
+
+    start, done = _now(), 0
+    for batch in batches:
+        if _now() - start >= budget_s:
+            break
+        wanted = [i for _, isins in batch for i in isins]
+        try:
+            resp = net.get_json(WIKIDATA_URL + urllib.parse.quote(_sparql(wanted)))
+        except net.FetchError:
+            continue
+        by_isin = collections.defaultdict(list)
+        for b in (resp.get("results") or {}).get("bindings") or []:
+            isin, ind = (b.get("isin") or {}).get("value"), (b.get("ind") or {}).get("value")
+            if isin and ind:
+                by_isin[isin].append(ind.rsplit("/", 1)[-1])
+        today = _today()
+        with store.transaction(conn):
+            for key, isins in batch:
+                sector = _industry_sector(q for i in isins for q in by_isin.get(i, ()))
+                conn.execute("INSERT OR REPLACE INTO wikidata(key, sector, checked) VALUES(?,?,?)", (key, sector, today))
+                conn.execute("UPDATE securities SET wikidata_checked = ? WHERE key = ?", (today, key))
+        done += len(batch)
+    return done
+
+
+# ---- putting it together ----------------------------------------------------------------------
+
+def assign(conn) -> None:
+    """Set sector, country and region on every security from what is known. Safe to run again."""
+    _ensure(conn)
+    issuers = _scan(conn)
+    gleif = {lei: c for lei, c in conn.execute("SELECT lei, country FROM gleif") if c}
+    wikidata = dict(conn.execute("SELECT key, sector FROM wikidata WHERE sector IS NOT NULL"))
+    updates = []
+    for key, ticker, lei, sic in conn.execute("SELECT key, ticker, lei, sic FROM securities").fetchall():
+        sector = _fix_for(key, ticker) or sector_for_sic(sic) or wikidata.get(key)
+        country = gleif.get(lei) if lei else None
+        country = country or _top(issuers.get(key, {}).get("countries", collections.Counter()))
+        updates.append((sector, country, region_for(country), key))
+    with store.transaction(conn):
+        conn.executemany("UPDATE securities SET sector = ?, country = ?, region = ? WHERE key = ?", updates)
