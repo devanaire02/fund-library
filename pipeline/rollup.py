@@ -286,6 +286,7 @@ def _exposures(rows: list, rem: float) -> dict:
             "bondmix": _share(mix, bond_base)}
 
 
+MAX_BOND_DUR = 35.0        # a bond-part duration above this is a derivative overlay inflating dv01, not a real figure
 MIN_BOND_SHARE = 0.02      # below this the fund holds no real bond part to give a duration for
 
 
@@ -298,7 +299,8 @@ def _bond_share(ctx: _Ctx, series: str) -> float:
 def _bond_part_dur(ctx: _Ctx, series: str) -> float | None:
     """A fund's filed duration (dv01 over the whole fund) as the duration of its bond part; None under 2% bonds or unknown."""
     dur, share = ctx.funds[series]["dur"], _bond_share(ctx, series)
-    return dur / share if dur is not None and share >= MIN_BOND_SHARE else None
+    part = dur / share if dur is not None and share >= MIN_BOND_SHARE else None
+    return part if part is not None and part <= MAX_BOND_DUR else None
 
 
 def _bond_stats(ctx: _Ctx, series: str, fof: dict, bond_share: float) -> dict:
@@ -315,7 +317,8 @@ def _bond_stats(ctx: _Ctx, series: str, fof: dict, bond_share: float) -> dict:
         if vals and total:
             out[field] = _r(sum(w * v for w, v in vals) / total) if field == "ig" else round(sum(w * v for w, v in vals) / total, 4)
         elif field == "dur":
-            out[field] = round(fund["dur"] / bond_share, 4) if fund["dur"] is not None and bond_share >= MIN_BOND_SHARE else None
+            part = fund["dur"] / bond_share if fund["dur"] is not None and bond_share >= MIN_BOND_SHARE else None
+            out[field] = round(part, 4) if part is not None and part <= MAX_BOND_DUR else None
         else:
             out[field] = fund[field]
     return out

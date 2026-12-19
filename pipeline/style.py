@@ -29,6 +29,7 @@ FLOW_DAYS = (350, 380)        # an annual flow fact spans about a year
 GROWTH_YEARS = 3
 FY_MATCH_DAYS = 45            # FY-3 is the annual period ending within this of 3 years earlier
 STALE_DAYS = 400              # a series whose newest year trails the others by more than this is ignored
+WARN_AFTER_DAYS = 7          # a style month that has waited longer than this prints a warning
 MIN_CIK_SHARE = 0.90          # the month waits until this share of VTI's long weight has a CIK
 
 EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
@@ -267,6 +268,18 @@ def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]
     return weights, {k: p for k, (_, p) in prices.items()}, alts
 
 
+def _waiting(conn, today: dt.date, reason: str) -> dict:
+    """A deferred month: remember the first day it waited, and say so once it has waited more than a week."""
+    since = store.get_meta(conn, "style_waiting_since")
+    if not since:
+        since = today.isoformat()
+        store.set_meta(conn, "style_waiting_since", since)
+    if (today - dt.date.fromisoformat(since)).days > WARN_AFTER_DAYS and not store.get_meta(conn, "style_warned"):
+        print(f"::warning::style: waiting since {since}: {reason}", flush=True)
+        store.set_meta(conn, "style_warned", "1")
+    return {"ok": True, "waiting": reason}
+
+
 def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     """Once a month: size for every stock in VTI / VXUS, style where a 10-K gives factors."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
@@ -280,16 +293,17 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     xus_w, _, xus_alt = _universe(conn, xus_series)
     if not us_w or not xus_w:
         return {"ok": False, "reason": "VTI or VXUS has no positions"}
-    backlog = store.get_meta(conn, "openfigi_backlog")
-    if backlog and backlog.isdigit() and int(backlog) > 0:
-        # no CIK without a ticker, and no ticker until OpenFIGI has mapped the identifier: a month locked in now stays blank
-        return {"ok": True, "waiting": f"OpenFIGI still has {int(backlog)} identifiers to map"}
+    # no CIK without a ticker, and no ticker until OpenFIGI has mapped the identifier: a month locked in now stays blank.
+    # Only what VTI and VXUS hold counts; an identifier OpenFIGI will not answer elsewhere in the library cannot hold the grid back.
+    backlog = len(identify.pending(conn, 10**6, priority_only=True))
+    if backlog:
+        return _waiting(conn, today, f"OpenFIGI still has {backlog} identifiers held by VTI or VXUS to map")
     us_band, xus_band = size_bands(us_w), size_bands(xus_w)
 
     cik = {k: c for k, c in conn.execute("SELECT key, cik FROM securities WHERE cik IS NOT NULL AND cik != ''")}
     covered = sum(w for k, w in us_w.items() if k in cik) / sum(us_w.values())
     if covered < MIN_CIK_SHARE:
-        return {"ok": True, "waiting": f"only {covered:.0%} of VTI's weight has a CIK so far (need {MIN_CIK_SHARE:.0%})"}
+        return _waiting(conn, today, f"only {covered:.0%} of VTI's weight has a CIK so far (need {MIN_CIK_SHARE:.0%})")
     need = {k: str(cik[k]).zfill(10) for k in us_band if k in cik and k in us_price}
     table: dict[str, dict] = {}
     if need:
@@ -330,5 +344,7 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
         conn.executemany("UPDATE securities SET size = ?, style = ? WHERE key = ?",
                          [(sizes[k], grid_style.get(k), k) for k in placed])
         store.set_meta(conn, "style_month", month)
+        store.set_meta(conn, "style_waiting_since", "")
+        store.set_meta(conn, "style_warned", "")
     return {"ok": True, "us_names": len(us_band), "non_us_names": len(xus_band),
             "sized": len(placed), "styled": sum(1 for k in placed if k in grid_style)}

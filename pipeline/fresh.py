@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 API = "https://tickerinside.com/api/v1/fund/{ticker}.json"
 MAX_REQUESTS = 5000
+MAX_FAILURES_IN_A_ROW = 20   # a dead host: stop instead of spending the whole request cap
 RETRY_404_DAYS = 7    # a series TickerInside has no file for is not asked again until this many days after the check
 MAX_AGE_DAYS = 10     # holdings_as_of may be this many days before today ...
 MAX_AHEAD_DAYS = 5    # ... or this many after it (issuers date a file with the next business day)
@@ -187,6 +188,7 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
     start = time.monotonic()
     fetched = accepted = 0
     stopped = None
+    failures = 0
     for series, ticker in todo:
         if fetched >= MAX_REQUESTS or time.monotonic() - start >= budget_s:
             break
@@ -206,12 +208,21 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
             if e.status == 429:
                 stopped = "rate limited (429)"
                 break
+            failures = 0 if e.status == 404 else failures + 1
+            if failures >= MAX_FAILURES_IN_A_ROW:
+                stopped = f"{failures} fetches in a row failed"
+                break
             continue
         except Exception as e:  # a bad body or a dropped connection must not stop the run
             log.warning("TickerInside %s: %s", ticker, e)
             with store.transaction(conn):
                 _note(conn, series, today, url, f"error: {type(e).__name__}")
+            failures += 1
+            if failures >= MAX_FAILURES_IN_A_ROW:
+                stopped = f"{failures} fetches in a row failed"
+                break
             continue
+        failures = 0
         if not isinstance(ti, dict):
             with store.transaction(conn):
                 _note(conn, series, today, url, "not a fund file")

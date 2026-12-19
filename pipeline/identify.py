@@ -79,8 +79,10 @@ def issuer_key(pos: dict, idrow: dict | None) -> str:
 PRIORITY_TICKERS = ("VTI", "VXUS")      # the two funds the size-and-style grid is built from
 
 
-def pending(conn, limit: int) -> list[tuple[str, str]]:
-    """Identifiers still to map. The ones VTI and VXUS hold come first (the grid needs them), then the rest; each group A to Z."""
+def pending(conn, limit: int, priority_only: bool = False) -> list[tuple[str, str]]:
+    """Identifiers still to map. The ones VTI and VXUS hold come first (the grid needs them), then the rest; each group A to Z.
+
+    `priority_only` keeps just the ones VTI and VXUS hold."""
     cutoff = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
     first = {s for (s,) in conn.execute(
         f"SELECT series_key FROM tickers WHERE series_key IS NOT NULL AND ticker IN ({','.join('?' * len(PRIORITY_TICKERS))})",
@@ -99,7 +101,9 @@ def pending(conn, limit: int) -> list[tuple[str, str]]:
             continue
         cands[cand] = min(cands.get(cand, 1), 0 if series in first else 1)
     out = []
-    for (t, v), _ in sorted(cands.items(), key=lambda c: (c[1], c[0][1])):
+    for (t, v), prio in sorted(cands.items(), key=lambda c: (c[1], c[0][1])):
+        if priority_only and prio:
+            break
         m = conn.execute("SELECT figi, mapped FROM idmap WHERE id=?", (v,)).fetchone()
         if m is None or (m[0] is None and m[1] < cutoff):
             out.append((t, v))

@@ -218,18 +218,47 @@ def test_dual_class_share_tie_takes_largest():
 
 # ---- waiting for identifiers (final review) ---------------------------------
 
-def test_refresh_waits_while_openfigi_has_a_backlog(tmp_path, monkeypatch):
+def _held(conn, series, n, isin):
+    conn.execute("INSERT INTO positions(series_key,n,name,isin,pct,value_usd,balance,unit,asset_cat) VALUES (?,?,?,?,0.01,100,10,'NS','EC')",
+                 (series, n, f"Held {n}", isin))
+
+
+def test_refresh_waits_while_an_identifier_vti_holds_is_unmapped(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(net, "download", _fake_download(calls))
     conn = _db(tmp_path)
-    store.set_meta(conn, "openfigi_backlog", "12")
+    _held(conn, "S_US", 5, "US9999999999")
     out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
-    assert out["ok"] is True and "12" in out["waiting"] and not calls
+    assert out["ok"] is True and "1 identifiers" in out["waiting"] and not calls
     assert store.get_meta(conn, "style_month") is None                       # the month is not locked in
     assert conn.execute("SELECT COUNT(*) FROM securities WHERE size IS NOT NULL").fetchone()[0] == 0
-    store.set_meta(conn, "openfigi_backlog", "0")                            # tomorrow, with the backlog cleared
-    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name, mapped) VALUES ('US9999999999', 'BBGX', 'HLD', 'Held', '2026-12-19')")
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))   # tomorrow, mapped
     assert "waiting" not in out and store.get_meta(conn, "style_month") == "2026-12" and len(calls) == 1
+
+
+def test_an_identifier_held_elsewhere_does_not_hold_style_back(tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    _held(conn, "S_OTHER", 1, "US8888888888")       # OpenFIGI never answers this one; no stock fund VTI/VXUS holds it
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert "waiting" not in out and store.get_meta(conn, "style_month") == "2026-12"
+
+
+def test_a_wait_of_more_than_seven_days_warns_once(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    _held(conn, "S_US", 5, "US9999999999")
+    for day in (12, 15, 19):                        # 7 days on is not yet "more than 7"
+        style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, day))
+    assert "::warning::" not in capsys.readouterr().out
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    assert "::warning::style: waiting since 2026-12-12: OpenFIGI still has 1" in capsys.readouterr().out
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 21))
+    assert "::warning::" not in capsys.readouterr().out                      # once, not every day
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name, mapped) VALUES ('US9999999999', 'BBGX', 'HLD', 'Held', '2026-12-21')")
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 22))
+    assert store.get_meta(conn, "style_waiting_since") == "" and store.get_meta(conn, "style_warned") == ""
 
 
 def test_refresh_waits_until_ninety_percent_of_vtis_weight_has_a_cik(tmp_path, monkeypatch):

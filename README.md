@@ -19,7 +19,7 @@ is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not 
 
 | File | What it holds |
 | --- | --- |
-| `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution` where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `dropped`) |
+| `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution`, `month` and `waiting` (sec_facts: the month last built, and why a month is being held back) where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `dropped`) |
 | `tickers.json` | ticker to `{s: series, c: class, k: etf/mf/mmf/trust/cef/interval/etn, n: name, asset?}` |
 | `fees.json` | class id to `{g gross, n net, wv waiver, we waiver end, b1 12b-1, af acquired-fund fees, fl front load, dl deferred load, to turnover, x10 cost on $10,000 in year 1, ib interest on borrowings, d date, url, src}`; a class with no fee data is absent |
 | `tax.json` | class id to `{tcr: {1,5,10}, d, mix, yld, yld_asof}` (tax cost ratios, the tax mix of distributions, trailing yield) |

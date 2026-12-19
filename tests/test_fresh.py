@@ -402,3 +402,22 @@ def test_a_404_is_not_asked_again_for_seven_days(db, monkeypatch):
     calls = stub(monkeypatch, {"ZZZ": 404, "AAA": ti()})
     refresh(db, today=date(2026, 12, 19))                      # 7 days on: asked again
     assert sorted(c.rsplit("/", 1)[1] for c in calls) == ["aaa.json", "zzz.json"]
+
+
+def test_twenty_failures_in_a_row_stop_the_run(db, monkeypatch):
+    for i in range(30):
+        add_etf(db, f"T{i:02d}", f"S_{i:02d}")
+    calls = stub(monkeypatch, {f"T{i:02d}": 503 for i in range(30)})
+    out = refresh(db, today=TODAY)
+    assert len(calls) == 20 and out["fetched"] == 20 and "20" in out["stopped"]
+
+
+def test_a_success_or_a_404_resets_the_failure_count(db, monkeypatch):
+    for i in range(30):
+        add_etf(db, f"T{i:02d}", f"S_{i:02d}")
+    files = {f"T{i:02d}": 503 for i in range(30)}
+    files["T10"], files["T11"] = ti(), 404          # 10 failures, a success, then a 404, then 18 more: never 20 in a row
+    files["T25"] = ti()
+    calls = stub(monkeypatch, files)
+    out = refresh(db, today=TODAY)
+    assert len(calls) == 30 and "stopped" not in out

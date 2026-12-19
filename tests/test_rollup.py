@@ -394,3 +394,17 @@ def test_a_fund_of_funds_averages_its_childrens_bond_part_durations(db):
         add_position(db, lei[-1], name="b" + lei[-1], asset_cat="DBT", issuer_cat="UST", pct=bond)
         add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=0.3)
     assert build_fund(db, "P")["x"]["bond"]["dur"] == pytest.approx((6.0 + 4.0) / 2)
+
+
+def test_a_bond_part_duration_above_35_years_is_not_published(db):
+    _dv01_fund(db, "L", dur_whole_fund=3.6, stock=0.9, bond=0.08)       # 3.6 / 0.08 = 45 years: a derivative overlay, not bonds
+    assert build_fund(db, "L")["x"]["bond"]["dur"] is None
+    _dv01_fund(db, "OK", dur_whole_fund=2.8, stock=0.9, bond=0.08)      # 35 years exactly is kept
+    assert build_fund(db, "OK")["x"]["bond"]["dur"] == pytest.approx(35.0)
+    add_fund(db, "P")
+    for lei, dur in (("AAAA0000000000000001", 3.6), ("AAAA0000000000000002", 2.0)):   # a child's inflated figure is skipped too
+        add_fund(db, lei[-1], lei=lei, dur=dur)
+        add_position(db, lei[-1], name="s" + lei[-1], lei=AAPL_LEI, country="US", pct=0.9 if dur > 3 else 0.5)
+        add_position(db, lei[-1], name="b" + lei[-1], asset_cat="DBT", issuer_cat="UST", pct=0.08 if dur > 3 else 0.5)
+        add_position(db, "P", issuer_cat="RF", asset_cat="EC", lei=lei, pct=0.3)
+    assert build_fund(db, "P")["x"]["bond"]["dur"] == pytest.approx(4.0)
