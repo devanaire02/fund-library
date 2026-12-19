@@ -1,0 +1,171 @@
+import logging
+from datetime import date, timedelta
+
+import pytest
+
+from pipeline import net, store, taxdata
+from pipeline.taxdata import doc, tcr_rows, ttm_yield, yields_refresh
+
+TODAY = date(2026, 12, 19)
+
+
+def daily_rows(days, close, divs, end=TODAY):
+    """One row per calendar day, oldest first; divs maps 'days before the last row' to a dividend."""
+    return [{"date": (end - timedelta(days=i)).isoformat() + "T00:00:00.000Z", "close": close,
+             "divCash": divs.get(i, 0.0)} for i in range(days, -1, -1)]
+
+
+def trading_rows(days, close, divs, end=TODAY):
+    rows = daily_rows(days, close, divs, end)
+    return [r for r in rows if date.fromisoformat(r["date"][:10]).weekday() < 5 or r["divCash"]]
+
+
+@pytest.fixture
+def db(tmp_path):
+    return store.connect(str(tmp_path / "t.db"))
+
+
+def add_return(conn, class_id, years, before, after, filed="2026-04-24"):
+    conn.execute("INSERT OR REPLACE INTO returns VALUES(?,?,?,?,?)", (class_id, years, before, after, filed))
+
+
+def add_ticker(conn, ticker, series, class_id):
+    conn.execute("INSERT OR REPLACE INTO tickers(ticker, series_key, class_id) VALUES(?,?,?)", (ticker, series, class_id))
+
+
+def seed_taxmix(conn, n, monkeypatch=None, extra=None):
+    funds = {}
+    for i in range(n):
+        t = f"T{i:03d}"
+        add_ticker(conn, t, f"S{i:03d}", f"C{i:03d}")
+        funds[t] = {"qdi": 0.9, "year": 2025, "src": "https://x", "checked": "2026-12-19"}
+    funds.update(extra or {})
+    if monkeypatch is not None:
+        monkeypatch.setattr(taxdata, "load_taxmix", lambda: funds)
+    return funds
+
+
+def test_ttm_yield():
+    rows = daily_rows(days=400, close=100.0, divs={30: 0.25, 120: 0.25, 210: 0.25, 300: 0.25})
+    assert ttm_yield(rows) == pytest.approx(0.01)
+
+
+def test_ttm_yield_short_history():
+    assert ttm_yield(daily_rows(days=200, close=100.0, divs={})) is None
+
+
+def test_ttm_yield_trading_days_only():
+    rows = trading_rows(400, 100.0, {30: 0.5, 120: 0.5, 400: 9.0})
+    assert len(rows) < 300
+    assert ttm_yield(rows) == pytest.approx(0.01)   # the day-400 dividend is outside the window
+
+
+def test_ttm_yield_unsorted_and_bad_close():
+    rows = list(reversed(daily_rows(400, 100.0, {10: 1.0})))
+    assert ttm_yield(rows) == pytest.approx(0.01)
+    bad = daily_rows(400, 100.0, {})
+    bad[-1]["close"] = 0
+    assert ttm_yield(bad) is None
+    assert ttm_yield([]) is None
+
+
+def test_tcr_rows(db):
+    add_return(db, "C1", 5, before=0.10, after=0.09)
+    assert tcr_rows(db)["C1"]["tcr"]["5"] == pytest.approx(0.0090909, rel=1e-4)
+
+
+def test_tcr_rows_omits_missing_period_and_class(db):
+    add_return(db, "C1", 1, 0.10, 0.09, "2026-01-01")
+    add_return(db, "C1", 5, 0.10, None, "2026-05-01")
+    add_return(db, "C1", 10, 0.08, 0.07, "2026-03-01")
+    add_return(db, "C2", 5, None, 0.05)
+    out = tcr_rows(db)
+    assert set(out["C1"]["tcr"]) == {"1", "10"}
+    assert out["C1"]["d"] == "2026-03-01"
+    assert "C2" not in out
+
+
+def test_doc_applies_mix_to_every_class_of_series_and_omits_missing(db, monkeypatch):
+    add_ticker(db, "AAA", "S1", "C1")
+    add_ticker(db, "AAAX", "S1", "C2")
+    add_ticker(db, "ZZZ", "S9", "C9")
+    monkeypatch.setattr(taxdata, "load_taxmix", lambda: {
+        "AAA": {"qdi": 0.94, "ftc_pct": 0.0, "year": 2025, "src": "https://s", "checked": "2026-12-19"},
+        "GONE": {"qdi": 0.5, "year": 2025, "src": "x", "checked": "2026-12-19"}})
+    out = doc(db)
+    assert set(out) == {"C1", "C2"}
+    assert out["C1"]["mix"] == out["C2"]["mix"]
+    assert out["C1"]["mix"] == {"qdi": 0.94, "ftc_pct": 0.0, "year": 2025, "src": "https://s", "checked": "2026-12-19"}
+    assert "ltcg" not in out["C1"]["mix"] and "s199a" not in out["C1"]["mix"]
+    assert taxdata.last_skipped == 1
+
+
+def test_doc_includes_tcr_and_yield(db, monkeypatch):
+    monkeypatch.setattr(taxdata, "load_taxmix", lambda: {})
+    add_return(db, "C1", 5, 0.10, 0.09, "2026-04-24")
+    db.execute("INSERT INTO yields VALUES('C1','AAA',0.0128,'2026-12-18')")
+    db.execute("INSERT INTO yields VALUES('C2','BBB',0.02,'2026-12-18')")
+    out = doc(db)
+    assert out["C1"]["d"] == "2026-04-24" and out["C1"]["tcr"]["5"] > 0
+    assert out["C1"]["yld"] == 0.0128 and out["C1"]["yld_asof"] == "2026-12-18"
+    assert out["C2"] == {"yld": 0.02, "yld_asof": "2026-12-18"}
+
+
+def test_yields_need_key(db, monkeypatch):
+    seed_taxmix(db, 3, monkeypatch)
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: pytest.fail("no request without a key"))
+    assert yields_refresh(db, None) == 0
+    assert yields_refresh(db, "") == 0
+
+
+def test_yields_round_robin_limit(db, monkeypatch):
+    seed_taxmix(db, 60, monkeypatch)
+    calls = []
+    monkeypatch.setattr(net, "get_json", lambda url, **k: calls.append(url) or daily_rows(400, 50.0, {}))
+    yields_refresh(db, "k", max_requests=25, today=TODAY)
+    assert len(calls) == 25
+    assert all(u.startswith("https://api.tiingo.com/tiingo/daily/T") for u in calls)
+    assert "startDate=" + (TODAY - timedelta(days=400)).isoformat() in calls[0]
+
+
+def test_yields_skip_recent_and_oldest_first(db, monkeypatch):
+    seed_taxmix(db, 4, monkeypatch)
+    db.execute("INSERT INTO yields VALUES('C000','T000',0.01,'2026-12-10')")   # fresh: skip
+    db.execute("INSERT INTO yields VALUES('C001','T001',0.01,'2026-10-01')")   # oldest
+    db.execute("INSERT INTO yields VALUES('C002','T002',0.01,'2026-11-01')")
+    # T003 has no row: first
+    seen = []
+    monkeypatch.setattr(net, "get_json", lambda url, **k: seen.append(url.split("/daily/")[1].split("/")[0]) or daily_rows(400, 50.0, {}))
+    assert yields_refresh(db, "k", today=TODAY) == 3
+    assert seen == ["T003", "T001", "T002"]
+    row = db.execute("SELECT class_id, ticker, asof FROM yields WHERE class_id='T003' OR ticker='T003'").fetchone()
+    assert row == ("C003", "T003", TODAY.isoformat())
+
+
+def test_yields_error_and_none_still_count_and_continue(db, monkeypatch):
+    seed_taxmix(db, 3, monkeypatch)
+    n = {"c": 0}
+
+    def fake(url, **k):
+        n["c"] += 1
+        if n["c"] == 1:
+            raise net.FetchError(500, url)
+        if n["c"] == 2:
+            return daily_rows(100, 50.0, {})   # short history -> None
+        return daily_rows(400, 50.0, {5: 0.5})
+    monkeypatch.setattr(net, "get_json", fake)
+    assert yields_refresh(db, "k", max_requests=3, today=TODAY) == 1
+    assert n["c"] == 3
+
+
+def test_key_never_stored_or_logged(db, monkeypatch, caplog):
+    seed_taxmix(db, 2, monkeypatch)
+    seen = {}
+    monkeypatch.setattr(net, "get_json", lambda url, **k: seen.update(k) or daily_rows(400, 50.0, {5: 0.5}))
+    with caplog.at_level(logging.DEBUG):
+        yields_refresh(db, "SECRETKEY123", today=TODAY)
+    assert seen["headers"] == {"Authorization": "Token SECRETKEY123"}
+    assert "SECRETKEY123" not in caplog.text
+    dump = repr(db.execute("SELECT * FROM yields").fetchall())
+    assert "SECRETKEY123" not in dump
+    assert set(r[0] for r in db.execute("SELECT name FROM pragma_table_info('yields')")) == {"class_id", "ticker", "ttm_yield", "asof"}
