@@ -21,15 +21,22 @@ def _rows(doc: dict, default_fields: list[str]) -> list[dict]:
 
 
 def _kind(sym: str, on_exchange: bool) -> str:
+    """Nasdaq fund symbology: every mutual fund class has a 5-letter symbol ending in X (money market: XX).
+
+    Any other symbol in the mutual-fund file is an exchange-listed share class, so an ETF. That is how
+    Vanguard's ETF classes (VTI, VOO), which the exchange file leaves out, are told apart from mutual funds.
+    """
     if len(sym) == 5 and sym.endswith("XX"):
         return "mmf"
-    return "etf" if on_exchange else "mf"
+    if on_exchange:
+        return "etf"
+    return "mf" if len(sym) == 5 and sym.endswith("X") else "etf"
 
 
 def build_index(mf: dict, exch: dict, overrides: dict) -> dict[str, dict]:
     """ticker -> {series_key, class_id, cik, kind, name, asset, src}. Pure.
 
-    Only symbols in the mutual-fund file (and overrides) are indexed. The exchange file lists
+    Kind: an override's kind wins; otherwise see _kind. Only symbols in the mutual-fund file (and overrides) are indexed. The exchange file lists
     every exchange-listed company, so it only says which fund symbols trade on an exchange.
     """
     listed = {_sym(r["ticker"]) for r in _rows(exch, ["cik", "name", "ticker", "exchange"]) if r.get("ticker")}

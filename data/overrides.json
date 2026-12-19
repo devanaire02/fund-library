@@ -149,14 +149,17 @@
    "checked": "2026-12-19",
    "note": "Interval fund, files N-PORT with no series id. Figures are the prospectus fee table (management 1.00%, borrowing 1.75%, acquired funds 0.25%, other 0.27%); the year to 2026-03-31 reported 3.31% in the N-CSR."
   },
-  "VTI": {
+  "QQQ": {
    "kind": "etf",
-   "series_key": "S000002848",
-   "class_id": "C000007808",
-   "cik": "36405",
-   "src": "https://www.sec.gov/files/company_tickers_mf.json",
-   "checked": "2026-12-19",
-   "note": "Vanguard's ETF share classes appear only in the SEC mutual-fund ticker file, not the exchange file, so they would read as mutual funds. Series and class ids are from that file."
+   "series_key": "C:1067839",
+   "cik": "1067839",
+   "name": "Invesco QQQ Trust, Series 1",
+   "fees": {
+    "gross": 0.0018,
+    "net": 0.0018
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1067839/000110465926138863/tm2629021d1_485bpos.htm",
+   "checked": "2026-12-19"
   }
  }
 }

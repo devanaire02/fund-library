@@ -28,6 +28,40 @@ def test_duplicate_symbol_is_deterministic():          # Review Focus 2
     assert a["ABCDX"]["class_id"] == b["ABCDX"]["class_id"] == "C000000021"
 
 
+def test_kind_from_symbol_shape():
+    rows = [[1, "S1", "C1", "abc"], [1, "S2", "C2", "ABCD"], [1, "S3", "C3", "ABCDX"],
+            [1, "S4", "C4", "ABCXX"], [1, "S5", "C5", "ABCDE"]]
+    idx = build_index({"fields": ["cik", "seriesId", "classId", "symbol"], "data": rows}, {"data": []}, {"funds": {}})
+    assert [idx[s]["kind"] for s in ("ABC", "ABCD", "ABCDX", "ABCXX", "ABCDE")] == ["etf", "etf", "mf", "mmf", "etf"]
+
+
+def test_override_kind_wins_over_shape():
+    rows = [[1, "S1", "C1", "ABCDX"]]
+    ovr = {"funds": {"ABCDX": {"kind": "interval", "series_key": "S1", "class_id": "C1", "src": "x", "checked": "x"}}}
+    assert build_index({"fields": ["cik", "seriesId", "classId", "symbol"], "data": rows}, {"data": []}, ovr)["ABCDX"]["kind"] == "interval"
+
+
+def test_vti_is_etf_without_override():
+    assert "VTI" not in OVR["funds"]
+    assert build_index(MF, EXCH, OVR)["VTI"]["kind"] == "etf"
+
+
+def test_qqq_override():
+    q = build_index(MF, EXCH, OVR)["QQQ"]
+    assert q["kind"] == "etf" and q["series_key"] == "C:1067839" and q["class_id"] == "X:QQQ"
+
+
+def test_name_dropped_when_ticker_moves_series(tmp_path, monkeypatch):
+    c = store.connect(str(tmp_path / "t.db"))
+    _stub_fetch(monkeypatch)
+    tickers.refresh(c)
+    c.execute("update tickers set name='Old', series_key='S_OTHER' where ticker='VTSAX'")
+    c.execute("update tickers set name='Kept' where ticker='VTI'")
+    tickers.refresh(c)
+    assert c.execute("select name from tickers where ticker='VTSAX'").fetchone()[0] is None
+    assert c.execute("select name from tickers where ticker='VTI'").fetchone()[0] == "Kept"
+
+
 def test_exchange_only_companies_are_not_indexed():
     idx = build_index(MF, EXCH, {"funds": {}})
     assert "AAPL" not in idx and "SPY" not in idx          # the exchange file lists every listed company
