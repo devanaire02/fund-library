@@ -25,8 +25,17 @@ FEE_KEYS = (("g", "gross"), ("n", "net"), ("wv", "waiver"), ("we", "waiver_end")
             ("fl", "front_load"), ("dl", "deferred_load"), ("to", "turnover"), ("x10", "ex10"), ("ib", "int_borrow"),
             ("d", "filed"), ("url", "url"), ("src", "src"))
 # our own id shapes: series, class, X:/U:/C: keys, FIGI, LEI. A window of one of these can equal a CUSIP by chance,
-# so they are compared whole instead of scanned.
-_OWN = re.compile(r"^(?:[SC]\d{9}|C:\d+|X:[A-Z0-9.\-]+|U:\S+:\d+|BBG[A-Z0-9]{9}|[A-Z0-9]{18}\d{2})$")
+# so they are compared whole instead of scanned. Each shape is too short or too fixed to hold a CUSIP as free text.
+_X = r"X:[A-Z][A-Z0-9.\-]{0,7}"
+_OWN = re.compile(rf"(?:[SC]\d{{9}}|C:\d{{1,8}}|{_X}|U:(?:S\d{{9}}|C:\d{{1,8}}|{_X}):\d{{1,6}}|BBG[A-Z0-9]{{9}})")
+_LEI = re.compile(r"[A-Z0-9]{18}\d{2}")
+
+
+def _lei_ok(v: str) -> bool:
+    """ISO 17442: letters become 10..35 and the whole number mod 97 is 1."""
+    return bool(_LEI.fullmatch(v)) and int("".join(str(int(c, 36)) for c in v)) % 97 == 1
+
+
 _RUN = re.compile(r"\S{9,}")      # only a stretch of 9+ characters can hold a CUSIP, so most names skip the window scan
 
 
@@ -52,7 +61,7 @@ class Banned:
                 self.nine.add(isin[2:11])
 
     def in_text(self, text: str) -> bool:
-        if _OWN.match(text):
+        if _OWN.fullmatch(text) or _lei_ok(text):
             return text.upper() in self.nine or text.upper() in self.twelve
         for run in _RUN.findall(text.upper()):
             n = len(run)

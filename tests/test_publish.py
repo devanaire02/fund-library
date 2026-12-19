@@ -141,3 +141,28 @@ def test_a_name_holding_the_cusip_is_still_caught(built_db, tmp_path, monkeypatc
     _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Fund 000007800 B", "pos": []}),
                               ("S999999998", {"s": "S999999998", "n": "000007800", "pos": []})])   # equal as a whole value
     assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 2
+
+
+APPLE_LEI = "HWUPKR0MPOU8FGXBT394"
+
+
+def _ban(db, *cusips):
+    for c in cusips:
+        n = db.execute("SELECT MAX(n) + 1 FROM positions WHERE series_key = 'S000012762'").fetchone()[0]
+        db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', ?, 'Odd', ?)", (n, c))
+
+
+@pytest.mark.parametrize("text", ["U:037833100:5", "X:037833100", "C:037833100", "037833100", "AB037833100XYZ12345",
+                                  "HWUPKR0MPOU8FGXBT395"])     # the last two: 20 characters but not a valid LEI
+def test_look_alike_ids_are_still_scanned(built_db, tmp_path, monkeypatch, text):
+    _ban(built_db, "037833100", "HWUPKR0MP", "AB037833")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x", "pos": [{"k": text}]})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 1
+
+
+@pytest.mark.parametrize("text", [APPLE_LEI, "C000007800", "S000007800", "BBG000B9XRY4", "C:884394", "X:SPY", "U:S000007800:12"])
+def test_real_id_shapes_publish_even_when_a_window_is_banned(built_db, tmp_path, monkeypatch, text):
+    _ban(built_db, "HWUPKR0MP", "000007800", "BBG000B9X", "B9XRY4000"[:9], "884394000"[:9])
+    _ban(built_db, text[-9:] if len(text) >= 9 else "ZZZZZZZZZ")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x", "pos": [{"k": text}]})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 0
