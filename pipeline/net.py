@@ -118,13 +118,17 @@ def _retry_after(headers) -> float | None:
 
 
 def request(url: str, *, method: str = "GET", headers: dict | None = None,
-            data: bytes | None = None, timeout: int = 60) -> tuple[int, Any, bytes]:
-    """Returns (status, response headers, body). Raises FetchError on failure."""
+            data: bytes | None = None, timeout: int = 60,
+            attempts: int | None = None) -> tuple[int, Any, bytes]:
+    """Returns (status, response headers, body). Raises FetchError on failure.
+
+    `attempts` caps the tries (default ATTEMPTS); attempts=1 makes exactly one HTTP request."""
+    n_attempts = ATTEMPTS if attempts is None else max(1, attempts)
     host = urlparse(url).hostname or ""
     hdrs = {"User-Agent": _user_agent(host), "Accept-Encoding": "gzip"}
     hdrs.update(headers or {})
     last_status: int | None = None
-    for attempt in range(ATTEMPTS):
+    for attempt in range(n_attempts):
         _throttle(host)
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         wait = None
@@ -151,14 +155,14 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None,
             if enc == "gzip" and body:
                 body = gzip.decompress(body)
             return status, headers_out, body
-        if attempt == ATTEMPTS - 1:
+        if attempt == n_attempts - 1:
             break
         _sleep(wait if wait is not None else BACKOFF[attempt])
     raise FetchError(last_status, url)
 
 
-def get(url: str, *, headers: dict | None = None, timeout: int = 60) -> bytes:
-    return request(url, headers=headers, timeout=timeout)[2]
+def get(url: str, *, headers: dict | None = None, timeout: int = 60, attempts: int | None = None) -> bytes:
+    return request(url, headers=headers, timeout=timeout, attempts=attempts)[2]
 
 
 def get_json(url: str, **kw) -> Any:

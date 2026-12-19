@@ -95,20 +95,30 @@ def doc(conn) -> dict:
     return out
 
 
+STALE_PRICE_DAYS = 10
+
+
 def yields_refresh(conn, api_key: str | None, max_requests: int = 25, today: date | None = None) -> int:
-    """Refresh trailing yields for taxmix tickers, stalest first, within a request budget. Returns yields stored."""
+    """Refresh trailing yields for taxmix tickers, least recently checked first, within a request budget.
+
+    Each counted call is exactly one HTTP request (attempts=1); a 429 ends the run. A failed or unusable
+    check updates `checked` only, so a permanently failing ticker cannot starve the others and an earlier
+    good yield (and its `asof`) is kept. Returns the number of yields stored.
+    """
     if not api_key:
         return 0
     today = today or date.today()
     fresh_after = (today - timedelta(days=FRESH_DAYS)).isoformat()
+    stale_before = today - timedelta(days=STALE_PRICE_DAYS)
     cls = _class_of_ticker(conn)
-    asof = {c: a for c, a in conn.execute("SELECT class_id, asof FROM yields")}
-    due = []
+    checked = {c: a for c, a in conn.execute("SELECT class_id, checked FROM yields")}
+    due, seen = [], set()
     for t in load_taxmix():
         c = cls.get(t)
-        if c is None:
+        if c is None or c in seen:
             continue
-        a = asof.get(c) or ""
+        seen.add(c)
+        a = checked.get(c) or ""
         if a and a >= fresh_after:
             continue
         due.append((a, t, c))
@@ -120,17 +130,31 @@ def yields_refresh(conn, api_key: str | None, max_requests: int = 25, today: dat
         if requests >= max_requests:
             break
         requests += 1
+        y = last = None
         try:
-            rows = net.get_json(f"https://api.tiingo.com/tiingo/daily/{t}/prices?startDate={start}", headers=headers)
+            rows = net.get_json(f"https://api.tiingo.com/tiingo/daily/{t}/prices?startDate={start}",
+                                headers=headers, attempts=1)
             y = ttm_yield(rows)
-        except (net.FetchError, ValueError, TypeError):
-            log.warning("yield fetch failed for %s", t)
-            continue
-        if y is None:
+            last = max(_day(r) for r in rows) if y is not None else None
+        except net.FetchError as e:
+            log.warning("yield fetch failed for %s (status %s)", t, e.status)
+            if e.status == 429:
+                _mark_checked(conn, c, t, today)
+                break
+        except (ValueError, TypeError, KeyError):
+            log.warning("yield data unusable for %s", t)
+        if y is None or last is None or last < stale_before:
+            _mark_checked(conn, c, t, today)
             continue
         with store.transaction(conn):
-            conn.execute("INSERT OR REPLACE INTO yields(class_id, ticker, ttm_yield, asof) VALUES(?,?,?,?)",
-                         (c, t, y, today.isoformat()))
+            conn.execute("INSERT OR REPLACE INTO yields(class_id, ticker, ttm_yield, asof, checked) VALUES(?,?,?,?,?)",
+                         (c, t, y, last.isoformat(), today.isoformat()))
         stored += 1
     log.info("yields: %d requests, %d stored", requests, stored)
     return stored
+
+
+def _mark_checked(conn, class_id: str, ticker: str, today: date) -> None:
+    with store.transaction(conn):
+        conn.execute("INSERT INTO yields(class_id, ticker, checked) VALUES(?,?,?) "
+                     "ON CONFLICT(class_id) DO UPDATE SET checked = excluded.checked", (class_id, ticker, today.isoformat()))

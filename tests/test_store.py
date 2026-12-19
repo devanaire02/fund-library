@@ -71,3 +71,14 @@ def test_connect_creates_parent_dir_and_is_idempotent(tmp_path):
     c = store.connect(p)
     names = {r[0] for r in c.execute("select name from sqlite_master where type='table'")}
     assert {"meta", "tickers", "fees", "returns", "filings", "funds", "positions", "idmap", "securities", "fresh", "yields"} <= names
+
+
+def test_connect_adds_checked_column_to_an_old_yields_table(tmp_path):
+    import sqlite3
+    p = str(tmp_path / "old.db")
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT)")
+    c.commit()
+    c.close()
+    conn = store.connect(p)
+    assert "checked" in [r[1] for r in conn.execute("PRAGMA table_info(yields)")]

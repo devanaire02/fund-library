@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS securities(key TEXT PRIMARY KEY, name TEXT, ticker TE
 CREATE TABLE IF NOT EXISTS fresh(series_key TEXT PRIMARY KEY, asof TEXT, url TEXT, n INTEGER, payload TEXT, checked TEXT, accepted INTEGER, reason TEXT);
 CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);
 CREATE TABLE IF NOT EXISTS wikidata(key TEXT PRIMARY KEY, sector TEXT, checked TEXT);
-CREATE TABLE IF NOT EXISTS yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT);
+CREATE TABLE IF NOT EXISTS yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT, checked TEXT);
 """
 
 FUND_COLS = ("series_key", "name", "lei", "net_assets", "report_date", "filed", "form", "accession", "url", "dur", "ig")
@@ -41,6 +41,8 @@ def connect(path: str = "state/library.db") -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None)
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA)
+    if not any(r[1] == "checked" for r in conn.execute("PRAGMA table_info(yields)")):
+        conn.execute("ALTER TABLE yields ADD COLUMN checked TEXT")
     return conn
 
 

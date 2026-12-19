@@ -268,3 +268,13 @@ def test_real_open_over_loopback(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_attempts_one_makes_a_single_request(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
+    calls = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: calls.append(1) or FakeResp(503, b""))
+    with pytest.raises(net.FetchError) as e:
+        net.get_json("https://www.sec.gov/x", attempts=1)
+    assert e.value.status == 503 and len(calls) == 1
