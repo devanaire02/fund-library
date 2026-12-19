@@ -286,7 +286,14 @@ def _exposures(rows: list, rem: float) -> dict:
             "bondmix": _share(mix, bond_base)}
 
 
-def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
+MIN_BOND_SHARE = 0.02      # below this the fund holds no real bond part to give a duration for
+
+
+def _bond_stats(ctx: _Ctx, series: str, fof: dict, bond_share: float) -> dict:
+    """`dur` is the duration of the fund's bond holdings, in years: the filing's duration is dv01 over the whole fund's
+    net assets, so a fund that also holds stocks and cash is divided by its long bond share to give the bond part alone.
+    A fund of funds takes the child-weighted mean of its children's durations. `ig` is the share of credit-spread
+    sensitivity that sits in investment-grade debt (0 to 1)."""
     fund = ctx.funds.get(series) or {"dur": None, "ig": None}
     out = {}
     for field in ("dur", "ig"):
@@ -294,6 +301,8 @@ def _bond_stats(ctx: _Ctx, series: str, fof: dict) -> dict:
         total = sum(w for w, _ in vals)
         if vals and total:
             out[field] = _r(sum(w * v for w, v in vals) / total) if field == "ig" else round(sum(w * v for w, v in vals) / total, 4)
+        elif field == "dur":
+            out[field] = round(fund["dur"] / bond_share, 4) if fund["dur"] is not None and bond_share >= MIN_BOND_SHARE else None
         else:
             out[field] = fund[field]
     return out
@@ -324,7 +333,9 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
 
     rem = 1.0 - sum(r["w"] for r in rows)
     x = _exposures(rows, rem)
-    x["bond"] = _bond_stats(ctx, series_key, fof)
+    own_bonds = sum(float(p["pct"]) for p in ctx.positions(series_key)
+                    if p["pct"] is not None and p["pct"] > 0 and asset_type(p["asset_cat"], p["issuer_cat"], p["deriv_cat"]) == "bond")
+    x["bond"] = _bond_stats(ctx, series_key, fof, own_bonds)
 
     merged: dict[tuple, dict] = {}
     for r in rows:

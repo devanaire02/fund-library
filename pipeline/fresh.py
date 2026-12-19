@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 API = "https://tickerinside.com/api/v1/fund/{ticker}.json"
 MAX_REQUESTS = 5000
+RETRY_404_DAYS = 7    # a series TickerInside has no file for is not asked again until this many days after the check
 MAX_AGE_DAYS = 10     # holdings_as_of may be this many days before today ...
 MAX_AHEAD_DAYS = 5    # ... or this many after it (issuers date a file with the next business day)
 SUM_RANGE = (0.90, 1.10)
@@ -182,21 +183,29 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
     todo = conn.execute("SELECT t.series_key, MIN(t.ticker) FROM tickers t LEFT JOIN fresh f ON f.series_key = t.series_key "
                         "WHERE t.kind = 'etf' AND t.series_key IS NOT NULL GROUP BY t.series_key "
                         "ORDER BY MAX(f.checked) IS NOT NULL, MAX(f.checked), t.series_key").fetchall()
+    missing = {s: c for s, c in conn.execute("SELECT series_key, checked FROM fresh WHERE reason = '404'")}
     start = time.monotonic()
     fetched = accepted = 0
+    stopped = None
     for series, ticker in todo:
         if fetched >= MAX_REQUESTS or time.monotonic() - start >= budget_s:
             break
+        checked = _date(missing.get(series))
+        if checked is not None and (today - checked).days < RETRY_404_DAYS:
+            continue
         url = API.format(ticker=urllib.parse.quote(ticker.lower(), safe="."))
         fetched += 1
         try:
-            ti = net.get_json(url)
+            ti = net.get_json(url, attempts=1)      # one try each: a miss waits for tomorrow instead of hammering a throttled host
         except net.FetchError as e:
             with store.transaction(conn):
                 if e.status == 404:
                     _save(conn, series, today, url=url, reason="404")
                 else:
                     _note(conn, series, today, url, f"fetch failed: {e.status}" if e.status is not None else "fetch failed")
+            if e.status == 429:
+                stopped = "rate limited (429)"
+                break
             continue
         except Exception as e:  # a bad body or a dropped connection must not stop the run
             log.warning("TickerInside %s: %s", ticker, e)
@@ -224,4 +233,7 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
             _save(conn, series, today, asof=ti.get("holdings_as_of"), url=ti.get("page_url") or url, n=ti_count(ti),
                   payload=json.dumps(_trim(ti)), accepted=ok, reason=reason)
             _store_fees(conn, ti, ticker)
-    return {"fetched": fetched, "accepted": accepted}
+    out = {"fetched": fetched, "accepted": accepted}
+    if stopped:
+        out["stopped"] = stopped
+    return out

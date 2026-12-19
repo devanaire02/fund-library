@@ -135,3 +135,12 @@ def test_derivative_category():
     assert pos2[0]["deriv_cat"] == "swapDeriv"
     _, pos3 = parse_filing(minimal_nport(), "acc", "1", "2026-11-01")
     assert pos3[0]["deriv_cat"] is None
+
+
+def test_all_zero_isin_is_dropped_like_the_bulk_path_drops_it():
+    ids = '<identifiers><isin value="000000000000"/><ticker value="ABC"/></identifiers>'
+    _, pos = parse_filing(minimal_nport(sec_extra=ids), "acc", "1", "2026-11-01")
+    assert pos[0]["isin"] is None and pos[0]["ticker"] == "ABC"
+    ids = '<identifiers><isin value="US0378331005"/></identifiers>'
+    _, pos = parse_filing(minimal_nport(sec_extra=ids), "acc", "1", "2026-11-01")
+    assert pos[0]["isin"] == "US0378331005"

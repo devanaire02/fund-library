@@ -47,6 +47,12 @@ def _ident(el):
     return t
 
 
+def _ident_attr(el, name):
+    """An identifier held in an attribute: None for missing, N/A or all-zero values (as `_ident` does for text)."""
+    v = _attr(el, name)
+    return None if v is None or not v.strip("0") else v
+
+
 def _num(el):
     t = _text(el)
     if t is None:
@@ -125,7 +131,7 @@ def _position(n, sec):
         "title": _text(_child(sec, "title")),
         "lei": _ident(_child(sec, "lei")),
         "cusip": _ident(_child(sec, "cusip")),
-        "isin": _attr(_child(ids, "isin"), "value"),
+        "isin": _ident_attr(_child(ids, "isin"), "value"),
         "ticker": _attr(_child(ids, "ticker"), "value"),
         "pct": None if pct is None else pct / 100,
         "value_usd": _num(_child(sec, "valUSD")),

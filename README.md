@@ -26,6 +26,16 @@ is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not 
 | `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header, `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
 | `index.html` | a one-paragraph description |
 
+Inside `x.bond` of an `h/` document:
+
+- `dur` is the duration of the fund's bond holdings, in years (a 60/40 fund reports its bonds' duration, not a figure
+  diluted by its stocks and cash). A fund that holds bonds directly: the filed duration (dv01 over the whole fund's net
+  assets) divided by its long bond share, and `null` when bonds are under 2% of the fund. A fund of funds: the
+  weighted mean of its underlying funds' durations.
+- `ig` is the investment-grade share of the fund's credit-spread sensitivity, 0 to 1 (investment-grade spread risk over
+  investment-grade plus high-yield spread risk, as the fund filed it). A fund of funds takes the weighted mean of its
+  underlying funds' values. It is not a share of holdings by value.
+
 A fund document that would carry a CUSIP or ISIN, or a number that is not finite, is dropped rather than published and
 is counted in `manifest.counts.dropped`. The same problem in a global file stops the build.
 

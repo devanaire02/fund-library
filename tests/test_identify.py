@@ -123,7 +123,7 @@ def test_failed_batch_writes_nothing_and_stops(db_with_positions, monkeypatch):
     monkeypatch.setattr(net, "post_json", boom)
     monkeypatch.setattr(identify, "BATCH_KEYLESS", 1)
     res = run(db_with_positions)
-    assert res == {"mapped": 0, "remaining": 3} and calls == [1]
+    assert res == {"mapped": 0, "remaining": 3, "stopped": "OpenFIGI request failed (500)"} and calls == [1]
     assert db_with_positions.execute("SELECT COUNT(*) FROM idmap").fetchone()[0] == 0
 
 
@@ -220,3 +220,24 @@ def test_pending_skips_malformed_ids(tmp_path):
                   pos("S", 3, isin="us0378331005")])                 # lower case: malformed
     assert pending(conn, 10) == [("ID_CUSIP", "037833100")]
     conn.close()
+
+
+def test_pending_puts_what_vti_and_vxus_hold_first(tmp_path):
+    conn = store.connect(str(tmp_path / "p.db"))
+    conn.execute("INSERT INTO tickers(ticker, series_key) VALUES ('VTI','S_US'),('VXUS','S_XUS')")
+    insert(conn, [pos("S_OTHER", 1, isin="AA0000000001"),
+                  pos("S_US", 1, isin="US0378331005"),
+                  pos("S_XUS", 1, isin="ZZ0000000002"),
+                  pos("S_OTHER", 2, isin="US0378331005"),              # held by both: still first
+                  pos("S_OTHER", 3, cusip="000000AAA")])
+    assert pending(conn, 10) == [("ID_ISIN", "US0378331005"), ("ID_ISIN", "ZZ0000000002"),
+                                 ("ID_CUSIP", "000000AAA"), ("ID_ISIN", "AA0000000001")]
+    assert pending(conn, 1) == [("ID_ISIN", "US0378331005")]
+    conn.close()
+
+
+def test_run_reports_why_it_stopped_only_on_a_fetch_error(db_with_positions, monkeypatch):
+    monkeypatch.setattr(net, "post_json", lambda url, payload, headers=None: [{"warning": "none"} for _ in payload])
+    assert "stopped" not in run(db_with_positions)
+    monkeypatch.setattr(identify, "_now", iter([0, 5000]).__next__)         # the budget running out is not a failure
+    assert "stopped" not in run(db_with_positions, budget_s=10)

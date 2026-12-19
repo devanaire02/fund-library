@@ -7,6 +7,7 @@ on:
       - pipeline/probe.py
       - pipeline/net.py
       - .github/workflows/probe.yml
+permissions: {contents: read}
 jobs:
   probe:
     runs-on: ubuntu-latest

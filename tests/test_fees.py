@@ -473,3 +473,32 @@ def test_daily_caps_at_200_filings(tmp_path, monkeypatch, fresh):
     asked = stub(monkeypatch, {}, extra={"https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261218.idx": idx.encode()})
     assert fees.refresh_daily(c, date(2026, 12, 18)) == 0
     assert sum(u.endswith("index.json") for u in asked) == 200
+
+
+def test_a_tickerinside_fee_row_never_blocks_a_later_sec_row(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    # TickerInside's row carries a date later than the filing it republishes
+    conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .009, .009, '2026-12-15', 'tickerinside')")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert conn.execute("SELECT gross, filed, src FROM fees WHERE class_id='C1'").fetchone() == (0.0055, "2026-11-20", "sec_rr")
+
+
+def test_a_sec_row_still_does_not_replace_a_newer_sec_row(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .004, .004, '2026-12-01', 'sec_rr')")
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert conn.execute("SELECT gross, src FROM fees WHERE class_id='C1'").fetchone() == (.004, "sec_rr")
+
+
+def test_monthly_reports_a_failed_month_in_error(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    stub(monkeypatch, {}, extra={BASE + "2026-11_rr1.zip": net.FetchError(503, "u")})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert out["error"] and "2026-11" in out["error"]

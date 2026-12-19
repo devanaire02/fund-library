@@ -441,3 +441,64 @@ def test_unknown_keys_in_data_files_are_refused(name, mutate):
     mutate(data)
     with pytest.raises(ValueError):
         classify._check(name, data)
+
+
+# ---- failure signals (final review) -----------------------------------------------------------
+
+def test_progress_is_a_plain_count_that_knows_its_outage():
+    p = classify.Progress(2, attempted=3, errors=1)
+    assert p == 2 and p + 1 == 3 and not p.outage
+    assert classify.Progress(0, attempted=3, errors=3).outage
+    assert not classify.Progress(0).outage                                   # nothing tried
+
+
+def test_sic_refresh_counts_failed_requests(monkeypatch, db):
+    for i in range(3):
+        add_security(db, key=f"K{i}", cik=str(100 + i))
+    add_security(db, key="K9", cik="x")                                      # not a CIK: settled with no request
+
+    def boom(url, **k):
+        raise net.FetchError(503, url)
+
+    monkeypatch.setattr(net, "get_json", boom)
+    out = sic_refresh(db)
+    assert out == 1 and (out.attempted, out.errors) == (3, 3) and out.outage
+    monkeypatch.setattr(net, "get_json", lambda url, **k: {"sic": "7372"} if "CIK0000000101" not in url else (_ for _ in ()).throw(net.FetchError(500, url)))
+    out = sic_refresh(db)
+    assert (out.attempted, out.errors) == (3, 1) and not out.outage          # one miss in three is not an outage
+
+
+def test_sic_404_is_an_answer_not_an_error(monkeypatch, db):
+    add_security(db, key="K1", cik="1")
+    monkeypatch.setattr(net, "get_json", lambda url, **k: (_ for _ in ()).throw(net.FetchError(404, url)))
+    out = sic_refresh(db)
+    assert out == 1 and out.errors == 0 and not out.outage
+
+
+def test_gleif_refresh_counts_failed_batches(monkeypatch, db):
+    for i in range(250):
+        lei = f"549300{i:012d}{i % 100:02d}"
+        add_security(db, key=lei, lei=lei)
+    calls = []
+
+    def fake(url, **k):
+        calls.append(url)
+        if len(calls) == 1:
+            raise net.FetchError(500, url)
+        return {"data": []}
+
+    monkeypatch.setattr(net, "get_json", fake)
+    out = gleif_refresh(db)
+    assert out == 50 and (out.attempted, out.errors) == (2, 1) and not out.outage
+    monkeypatch.setattr(net, "get_json", lambda url, **k: (_ for _ in ()).throw(net.FetchError(500, url)))
+    assert gleif_refresh(db).outage
+
+
+def test_wikidata_refresh_counts_failed_batches(monkeypatch, db):
+    for i in range(10):
+        add_position(db, name=f"Company {i:03d}", isin=f"XS{i:09d}0")
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    build_securities(db)
+    monkeypatch.setattr(net, "get_json", lambda url, **k: (_ for _ in ()).throw(net.FetchError(500, url)))
+    out = wikidata_refresh(db)
+    assert out == 0 and (out.attempted, out.errors) == (1, 1) and out.outage

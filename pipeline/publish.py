@@ -36,6 +36,33 @@ def _lei_ok(v: str) -> bool:
     return bool(_LEI.fullmatch(v)) and int("".join(str(int(c, 36)) for c in v)) % 97 == 1
 
 
+_ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
+_CUSIP_VALUES = {**{str(d): d for d in range(10)}, **{chr(65 + i): 10 + i for i in range(26)}, "*": 36, "@": 37, "#": 38}
+
+
+def _cusip_ok(v: str) -> bool:
+    """A real CUSIP: nine characters whose last digit is the modulus-10 "double-add-double" check of the first eight."""
+    if len(v) != 9 or not v[8].isdigit() or any(c not in _CUSIP_VALUES for c in v[:8]):
+        return False
+    total = 0
+    for i, c in enumerate(v[:8]):
+        n = _CUSIP_VALUES[c] * (2 if i % 2 else 1)
+        total += n // 10 + n % 10
+    return (10 - total % 10) % 10 == int(v[8])
+
+
+def _isin_ok(v: str) -> bool:
+    """A real ISIN: two letters, nine letters or digits and a digit, passing the Luhn check once letters become 10..35."""
+    if not _ISIN.fullmatch(v):
+        return False
+    digits = "".join(str(int(c, 36)) for c in v)
+    total = 0
+    for i, c in enumerate(reversed(digits)):
+        n = int(c) * (2 if i % 2 else 1)
+        total += n // 10 + n % 10
+    return total % 10 == 0
+
+
 _RUN = re.compile(r"\S{9,}")      # only a stretch of 9+ characters can hold a CUSIP, so most names skip the window scan
 
 
@@ -50,14 +77,16 @@ class Banned:
         self.nine: set[str] = set()
         self.twelve: set[str] = set()
         for cusip, isin in conn.execute("SELECT DISTINCT cusip, isin FROM positions WHERE cusip IS NOT NULL OR isin IS NOT NULL"):
+            # only a value that is a real identifier is banned: an ordinary nine- or twelve-letter word that landed in an
+            # identifier column would otherwise drop every fund whose name contains it
             for v in (cusip, isin):
                 v = (v or "").strip().upper()
-                if len(v) == 9:
+                if _cusip_ok(v):
                     self.nine.add(v)
-                elif len(v) == 12:
+                elif _isin_ok(v):
                     self.twelve.add(v)
             isin = (isin or "").strip().upper()
-            if len(isin) == 12 and isin[:2] in ("US", "CA"):
+            if _isin_ok(isin) and isin[:2] in ("US", "CA"):
                 self.nine.add(isin[2:11])
 
     def in_text(self, text: str) -> bool:

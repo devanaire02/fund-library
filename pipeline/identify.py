@@ -76,20 +76,30 @@ def issuer_key(pos: dict, idrow: dict | None) -> str:
     raise ValueError("position has nothing to key an issuer on")
 
 
+PRIORITY_TICKERS = ("VTI", "VXUS")      # the two funds the size-and-style grid is built from
+
+
 def pending(conn, limit: int) -> list[tuple[str, str]]:
+    """Identifiers still to map. The ones VTI and VXUS hold come first (the grid needs them), then the rest; each group A to Z."""
     cutoff = (dt.date.today() - dt.timedelta(days=STALE_DAYS)).isoformat()
+    first = {s for (s,) in conn.execute(
+        f"SELECT series_key FROM tickers WHERE series_key IS NOT NULL AND ticker IN ({','.join('?' * len(PRIORITY_TICKERS))})",
+        PRIORITY_TICKERS)}
     rows = conn.execute(
-        """SELECT DISTINCT p.isin, p.cusip FROM positions p
+        """SELECT DISTINCT p.isin, p.cusip, p.series_key FROM positions p
            WHERE (p.asset_cat IN ('EC','EP','STIV') OR p.issuer_cat = 'RF')
              AND (p.isin IS NOT NULL OR p.cusip IS NOT NULL)""").fetchall()
-    cands = set()
-    for isin, cusip in rows:
+    cands: dict[tuple[str, str], int] = {}              # (type, value) -> 0 if a priority fund holds it, else 1
+    for isin, cusip, series in rows:
         if isin and ISIN_RE.match(isin):
-            cands.add(("ID_ISIN", isin))
+            cand = ("ID_ISIN", isin)
         elif cusip and CUSIP_RE.match(cusip):
-            cands.add(("ID_CUSIP", cusip))
+            cand = ("ID_CUSIP", cusip)
+        else:
+            continue
+        cands[cand] = min(cands.get(cand, 1), 0 if series in first else 1)
     out = []
-    for t, v in sorted(cands, key=lambda c: c[1]):
+    for (t, v), _ in sorted(cands.items(), key=lambda c: (c[1], c[0][1])):
         m = conn.execute("SELECT figi, mapped FROM idmap WHERE id=?", (v,)).fetchone()
         if m is None or (m[0] is None and m[1] < cutoff):
             out.append((t, v))
@@ -135,7 +145,7 @@ def run(conn, budget_s: int = 1200) -> dict:
     size, gap = (BATCH_KEYED, GAP_KEYED) if api_key else (BATCH_KEYLESS, GAP_KEYLESS)
     todo = pending(conn, 10**6)
     today = dt.date.today().isoformat()
-    start, mapped = _now(), 0
+    start, mapped, stopped = _now(), 0, None
     for i in range(0, len(todo), size):
         if _now() - start >= budget_s:
             break
@@ -143,7 +153,8 @@ def run(conn, budget_s: int = 1200) -> dict:
             _sleep(gap)
         try:
             got = map_openfigi(todo[i:i + size], api_key)
-        except net.FetchError:
+        except net.FetchError as e:
+            stopped = f"OpenFIGI request failed ({e.status})" if e.status is not None else "OpenFIGI request failed"
             break
         with store.transaction(conn):
             for ident, r in got.items():
@@ -151,4 +162,7 @@ def run(conn, budget_s: int = 1200) -> dict:
                              "VALUES(?,?,?,?,?,?,?,?)",
                              (ident, r["figi"], r["ticker"], r["name"], r["exch"], r["market_sector"], r["sec_type"], today))
         mapped += len(got)
-    return {"mapped": mapped, "remaining": len(pending(conn, 10**6))}
+    out = {"mapped": mapped, "remaining": len(pending(conn, 10**6))}
+    if stopped:
+        out["stopped"] = stopped                  # a failed request ended the run early; the budget running out does not
+    return out

@@ -184,42 +184,65 @@ def build_securities(conn) -> int:
 
 # ---- the three refreshes ----------------------------------------------------------------------
 
-def sic_refresh(conn, budget_s: int = 900) -> int:
+class Progress(int):
+    """How many things a refresh settled (it still compares and adds as that plain number), plus how its requests went.
+
+    `attempted` is the requests tried and `errors` those that failed (a 404 the SEC answers on purpose is not an error).
+    `outage` is true when something was tried and every try failed: a few misses are not an outage, a dead source is.
+    """
+    attempted: int
+    errors: int
+
+    def __new__(cls, done: int, attempted: int = 0, errors: int = 0):
+        self = super().__new__(cls, done)
+        self.attempted, self.errors = attempted, errors
+        return self
+
+    @property
+    def outage(self) -> bool:
+        return self.attempted > 0 and self.errors >= self.attempted
+
+
+def sic_refresh(conn, budget_s: int = 900) -> Progress:
     """Fetch the SEC industry code of every security that has a CIK and no code yet.
 
     A code the SEC does not give (or a CIK it does not know) is stored as '' so it is not asked again.
-    Returns how many securities were settled.
+    Returns how many securities were settled (a `Progress`: it also says how many requests failed).
     """
     todo = conn.execute("SELECT key, cik FROM securities WHERE cik IS NOT NULL AND cik != '' AND sic IS NULL "
                         "ORDER BY key").fetchall()
-    start, done = _now(), 0
+    start, done, attempted, errors = _now(), 0, 0, 0
     for key, cik in todo:
         if _now() - start >= budget_s:
             break
         sic = ""
         if str(cik).isdigit():                          # anything else is no CIK: settled as no code
+            attempted += 1
             try:
                 sic = str(net.get_json(SUBMISSIONS_URL.format(cik=int(cik))).get("sic") or "").strip()
             except net.FetchError as e:
                 if e.status != 404:
+                    errors += 1
                     continue                            # try again next run
         conn.execute("UPDATE securities SET sic = ? WHERE key = ?", (sic, key))
         done += 1
-    return done
+    return Progress(done, attempted, errors)
 
 
-def gleif_refresh(conn, budget_s: int = 600) -> int:
-    """Look up the headquarters country of every security LEI not yet looked up. Returns LEIs settled."""
+def gleif_refresh(conn, budget_s: int = 600) -> Progress:
+    """Look up the headquarters country of every security LEI not yet looked up. Returns LEIs settled (a `Progress`)."""
     todo = [r[0] for r in conn.execute(
         "SELECT DISTINCT lei FROM securities WHERE lei IS NOT NULL AND lei NOT IN (SELECT lei FROM gleif) ORDER BY lei")]
-    start, done = _now(), 0
+    start, done, attempted, errors = _now(), 0, 0, 0
     for i in range(0, len(todo), GLEIF_BATCH):
         if _now() - start >= budget_s:
             break
         batch = todo[i:i + GLEIF_BATCH]
+        attempted += 1
         try:
             resp = net.get_json(GLEIF_URL.format(leis=",".join(batch)))
         except net.FetchError:
+            errors += 1
             continue
         records = resp.get("data") or []
         if isinstance(records, dict):
@@ -233,7 +256,7 @@ def gleif_refresh(conn, budget_s: int = 600) -> int:
             conn.executemany("INSERT OR REPLACE INTO gleif(lei, country, checked) VALUES(?,?,?)",
                              [(lei, found.get(lei), _today()) for lei in batch])
         done += len(batch)
-    return done
+    return Progress(done, attempted, errors)
 
 
 def _industry_sector(qids) -> str | None:
@@ -251,8 +274,8 @@ def _sparql(isins: list[str]) -> str:
     return "SELECT ?isin ?ind WHERE { VALUES ?isin {" + values + "} ?c wdt:P946 ?isin ; wdt:P452 ?ind }"
 
 
-def wikidata_refresh(conn, budget_s: int = 600) -> int:
-    """Ask Wikidata for the industry of securities no fix or SEC code settles. Returns securities asked about.
+def wikidata_refresh(conn, budget_s: int = 600) -> Progress:
+    """Ask Wikidata for the industry of securities no fix or SEC code settles. Returns securities asked about (a `Progress`).
 
     A security Wikidata does not know is still marked checked, so it is not asked again.
     """
@@ -273,14 +296,16 @@ def wikidata_refresh(conn, budget_s: int = 600) -> int:
     if current:
         batches.append(current)
 
-    start, done = _now(), 0
+    start, done, attempted, errors = _now(), 0, 0, 0
     for batch in batches:
         if _now() - start >= budget_s:
             break
         wanted = [i for _, isins in batch for i in isins]
+        attempted += 1
         try:
             resp = net.get_json(WIKIDATA_URL + urllib.parse.quote(_sparql(wanted)))
         except net.FetchError:
+            errors += 1
             continue
         by_isin = collections.defaultdict(list)
         for b in (resp.get("results") or {}).get("bindings") or []:
@@ -294,7 +319,7 @@ def wikidata_refresh(conn, budget_s: int = 600) -> int:
                 conn.execute("INSERT OR REPLACE INTO wikidata(key, sector, checked) VALUES(?,?,?)", (key, sector, today))
                 conn.execute("UPDATE securities SET wikidata_checked = ? WHERE key = ?", (today, key))
         done += len(batch)
-    return done
+    return Progress(done, attempted, errors)
 
 
 # ---- putting it together ----------------------------------------------------------------------

@@ -216,3 +216,39 @@ def test_dropped_documents_warn(monkeypatch, workdir, capsys):
                         lambda c, t=None: iter(list(real(c, t)) + [("S9", {"na": float("nan")})]))
     assert build.main([]) == 0
     assert "::warning::publish: dropped 1 fund documents" in capsys.readouterr().out
+
+
+# ---- steps that catch their own errors still mark their source (final review) ----
+
+def _sources_after(monkeypatch, workdir, mod, name, result):
+    stub_network_steps(monkeypatch)
+    monkeypatch.setattr(mod, name, lambda *a, **k: result)
+    assert build.main([]) == 0
+    return {k: v["ok"] for k, v in manifest(workdir)["sources"].items()}
+
+
+@pytest.mark.parametrize("mod, name, result, bad", [
+    (fees, "refresh_monthly", {"months": [], "error": "2026-11: fetch failed: status=503"}, "sec_rr"),
+    (identify, "run", {"mapped": 0, "remaining": 5, "stopped": "OpenFIGI request failed (429)"}, "openfigi"),
+    (classify, "gleif_refresh", classify.Progress(0, attempted=3, errors=3), "gleif"),
+    (classify, "wikidata_refresh", classify.Progress(0, attempted=2, errors=2), "wikidata"),
+    (classify, "sic_refresh", classify.Progress(0, attempted=4, errors=4), "sec_nport"),
+    (style, "refresh", {"ok": False, "reason": "VTI or VXUS has no series"}, "sec_facts"),
+    (fresh, "refresh", {"fetched": 10, "accepted": 0, "stopped": "rate limited (429)"}, "tickerinside"),
+])
+def test_a_step_that_reports_its_own_failure_marks_its_source(monkeypatch, workdir, capsys, mod, name, result, bad):
+    ok = _sources_after(monkeypatch, workdir, mod, name, result)
+    assert ok[bad] is False and [k for k, v in ok.items() if not v] == [bad]
+    assert f"::warning::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mod, name, result", [
+    (fees, "refresh_monthly", {"months": ["2026-11"], "error": None}),
+    (identify, "run", {"mapped": 3, "remaining": 0}),
+    (classify, "gleif_refresh", classify.Progress(9, attempted=3, errors=1)),       # a few misses are not an outage
+    (classify, "wikidata_refresh", classify.Progress(0, attempted=0, errors=0)),    # nothing to ask is not an outage
+    (classify, "sic_refresh", classify.Progress(7, attempted=8, errors=1)),
+    (style, "refresh", {"ok": True, "waiting": "OpenFIGI still has 3 identifiers to map"}),
+])
+def test_a_clean_or_waiting_step_leaves_its_source_ok(monkeypatch, workdir, mod, name, result):
+    assert all(_sources_after(monkeypatch, workdir, mod, name, result).values())

@@ -15,7 +15,7 @@ import json
 import zipfile
 from pathlib import Path
 
-from pipeline import identify, net, store
+from pipeline import identify, net, rollup, store
 
 COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 
@@ -29,6 +29,7 @@ FLOW_DAYS = (350, 380)        # an annual flow fact spans about a year
 GROWTH_YEARS = 3
 FY_MATCH_DAYS = 45            # FY-3 is the annual period ending within this of 3 years earlier
 STALE_DAYS = 400              # a series whose newest year trails the others by more than this is ignored
+MIN_CIK_SHARE = 0.90          # the month waits until this share of VTI's long weight has a CIK
 
 EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet")
@@ -231,27 +232,39 @@ def _series_key(conn, ticker: str) -> str | None:
     return row[0] if row and row[0] else None
 
 
-def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]]:
-    """(weights, prices) by issuer key for one fund's common-stock positions."""
+def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float], dict[str, str]]:
+    """(weights, prices, alternate keys) by issuer key for one fund's common-stock positions.
+
+    The alternate key is the one `rollup` reads the same position under: a position with no LEI of its own takes the
+    LEI that its FIGI is tied to elsewhere in the library (never when two LEIs claim the FIGI).
+    """
     idmap = {r[0]: {"figi": r[1], "ticker": r[2], "name": r[3]}
              for r in conn.execute("SELECT id, figi, ticker, name FROM idmap")}
+    figi_lei = rollup._Ctx(conn).figi_lei
     cols = ("n", "name", "title", "lei", "cusip", "isin", "ticker", "pct", "value_usd", "balance", "unit", "asset_cat")
     weights: dict[str, float] = {}
     prices: dict[str, tuple[float, float]] = {}
+    alts: dict[str, str] = {}
     for row in conn.execute(f"SELECT series_key, {', '.join(cols)} FROM positions WHERE series_key = ?", (series_key,)):
         pos = dict(zip(("series_key",) + cols, row))
         if not pos["pct"] or pos["pct"] <= 0 or pos["asset_cat"] not in ("EC", "EP"):
             continue
         ident = pos["isin"] or pos["cusip"]
+        idrow = idmap.get(ident)
         try:
-            key = identify.issuer_key(pos, idmap.get(ident))
+            key = identify.issuer_key(pos, idrow)
         except ValueError:
             continue
         weights[key] = weights.get(key, 0.0) + pos["pct"]
+        mapped = figi_lei.get(idrow["figi"]) if idrow and idrow["figi"] and not identify.LEI_RE.match((pos["lei"] or "").strip().upper()) else None
+        if mapped:
+            alt = identify.issuer_key({**pos, "lei": mapped}, idrow)
+            if alt != key:
+                alts[key] = alt
         v, b = pos["value_usd"], pos["balance"]
         if pos["unit"] == "NS" and b and b > 0 and v and v > 0 and v > prices.get(key, (0.0, 0.0))[0]:
             prices[key] = (v, v / b)
-    return weights, {k: p for k, (_, p) in prices.items()}
+    return weights, {k: p for k, (_, p) in prices.items()}, alts
 
 
 def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
@@ -263,13 +276,20 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     us_series, xus_series = _series_key(conn, "VTI"), _series_key(conn, "VXUS")
     if not us_series or not xus_series:
         return {"ok": False, "reason": "VTI or VXUS has no series"}
-    us_w, us_price = _universe(conn, us_series)
-    xus_w, _ = _universe(conn, xus_series)
+    us_w, us_price, us_alt = _universe(conn, us_series)
+    xus_w, _, xus_alt = _universe(conn, xus_series)
     if not us_w or not xus_w:
         return {"ok": False, "reason": "VTI or VXUS has no positions"}
+    backlog = store.get_meta(conn, "openfigi_backlog")
+    if backlog and backlog.isdigit() and int(backlog) > 0:
+        # no CIK without a ticker, and no ticker until OpenFIGI has mapped the identifier: a month locked in now stays blank
+        return {"ok": True, "waiting": f"OpenFIGI still has {int(backlog)} identifiers to map"}
     us_band, xus_band = size_bands(us_w), size_bands(xus_w)
 
     cik = {k: c for k, c in conn.execute("SELECT key, cik FROM securities WHERE cik IS NOT NULL AND cik != ''")}
+    covered = sum(w for k, w in us_w.items() if k in cik) / sum(us_w.values())
+    if covered < MIN_CIK_SHARE:
+        return {"ok": True, "waiting": f"only {covered:.0%} of VTI's weight has a CIK so far (need {MIN_CIK_SHARE:.0%})"}
     need = {k: str(cik[k]).zfill(10) for k in us_band if k in cik and k in us_price}
     table: dict[str, dict] = {}
     if need:
@@ -295,11 +315,20 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     us_style = styles(table, us_band, us_w)
     sizes = dict(xus_band)
     sizes.update(us_band)                     # a name in both markets takes its US band
+    grid_style = dict(us_style)
+    # the key the rollup reads a position under can differ from the one it was sized under (FIGI -> LEI); write both,
+    # and let a name that was sized under that key in its own right keep its own band
+    for alts in (us_alt, xus_alt):
+        for k, alt in alts.items():
+            if k in sizes and alt not in sizes:
+                sizes[alt] = sizes[k]
+                if k in us_style and alts is us_alt:
+                    grid_style[alt] = us_style[k]
     placed = [k for (k,) in conn.execute("SELECT key FROM securities") if k in sizes]
     with store.transaction(conn):
         conn.execute("UPDATE securities SET size = NULL, style = NULL")   # nothing keeps a stale grid position
         conn.executemany("UPDATE securities SET size = ?, style = ? WHERE key = ?",
-                         [(sizes[k], us_style.get(k), k) for k in placed])
+                         [(sizes[k], grid_style.get(k), k) for k in placed])
         store.set_meta(conn, "style_month", month)
     return {"ok": True, "us_names": len(us_band), "non_us_names": len(xus_band),
-            "sized": len(placed), "styled": sum(1 for k in placed if k in us_style)}
+            "sized": len(placed), "styled": sum(1 for k in placed if k in grid_style)}

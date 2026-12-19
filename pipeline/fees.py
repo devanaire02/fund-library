@@ -314,7 +314,8 @@ def _upsert_fees(conn, rows: list[dict], src: str, replace_existing: bool = True
     marks = ", ".join("?" for _ in range(len(DB_FEE_COLS) + 1))
     sets = ", ".join(f"{c} = excluded.{c}" for c in DB_FEE_COLS)
     sql = (f"INSERT INTO fees({cols}) VALUES ({marks}) ON CONFLICT(class_id) DO UPDATE SET {sets} "
-           f"WHERE COALESCE(fees.src, '') != 'override' AND COALESCE(excluded.filed, '') >= COALESCE(fees.filed, '')")
+           f"WHERE COALESCE(fees.src, '') != 'override' AND (COALESCE(excluded.filed, '') >= COALESCE(fees.filed, '') "
+           f"OR (fees.src = 'tickerinside' AND excluded.src LIKE 'sec%'))")     # a filing always beats a republisher's fee row
     n = 0
     for r in rows:
         n += max(conn.execute(sql, [r["class_id"], *[r.get(c) for c in FEE_FIELDS], None, r.get("filed"), r.get("url"), src]).rowcount, 0)

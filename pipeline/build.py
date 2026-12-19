@@ -45,15 +45,41 @@ class Run:
         self.ran: set[str] = set()       # sources whose steps ran in this invocation
 
     def guard(self, step: str, fn, *args, **kw):
-        """Run one part of a step; on any failure warn, mark its source and return None."""
+        """Run one part of a step; on any failure warn, mark its source and return None.
+
+        A step that caught its own failure and said so in its return value (see `outage`) is marked the same way.
+        """
         try:
             self.ran.add(SOURCE_OF[step])
-            return fn(*args, **kw)
+            out = fn(*args, **kw)
         except Exception as e:
             _warn(step, e)
             log.exception("step %s failed", step)
             self.failed.add(SOURCE_OF[step])
             return None
+        if (why := outage(out)) is not None:
+            _warn(step, why)
+            self.failed.add(SOURCE_OF[step])
+        return out
+
+
+def outage(out) -> str | None:
+    """Why a step's return value says its source is down, or None.
+
+    Steps that catch their own errors report them in what they return: `error` (fees), `stopped` (OpenFIGI, TickerInside),
+    `ok: False` (style), a classify `Progress` whose every request failed. A few failed lookups are not an outage.
+    A step that is merely waiting (`waiting`) is not one either.
+    """
+    if isinstance(out, dict):
+        if out.get("error"):
+            return str(out["error"])
+        if out.get("stopped"):
+            return str(out["stopped"])
+        if out.get("ok") is False:
+            return str(out.get("reason") or "step reported ok: false")
+    elif isinstance(out, classify.Progress) and out.outage:
+        return f"all {out.attempted} requests failed"
+    return None
 
 
 def latest_bulk_url() -> str | None:
@@ -83,10 +109,11 @@ def step_bulk(run: Run, cold: bool) -> None:
         dest.unlink(missing_ok=True)
 
 
-def step_identify(run: Run) -> None:
+def step_identify(run: Run) -> dict:
     out = identify.run(run.conn, budget_s=1200)
     if isinstance(out, dict) and out.get("remaining") is not None:
         store.set_meta(run.conn, "openfigi_backlog", str(out["remaining"]))
+    return out
 
 
 def step_classify(run: Run) -> None:

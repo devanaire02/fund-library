@@ -350,3 +350,34 @@ def test_cusip_digits_in_url_do_not_skip_the_fund(db):
     doc = build_fund(db, "F")
     assert doc["url"].endswith("123456789/primary_doc.xml") and doc["na"] == 123456789
     assert [s for s, _ in all_funds(db)] == ["F"]
+
+
+# ---- bond.dur is the bond part's duration (final review) ----
+
+def _dv01_fund(db, key, dur_whole_fund, stock=0.6, bond=0.4):
+    """A direct holder whose filed duration (dv01 over the whole fund) is `dur_whole_fund`, with `bond` of its assets in bonds."""
+    add_fund(db, key, dur=dur_whole_fund)
+    if stock:
+        add_position(db, key, name="Stk", lei=AAPL_LEI, country="US", pct=stock)
+    if bond:
+        add_position(db, key, name="Bnd", asset_cat="DBT", issuer_cat="UST", pct=bond)
+
+
+def test_a_sixty_forty_funds_duration_is_its_bond_part(db):
+    _dv01_fund(db, "M", dur_whole_fund=1.6)                   # 4-year bonds are 40% of the fund: dv01 over the whole fund gives 1.6
+    assert build_fund(db, "M")["x"]["bond"]["dur"] == pytest.approx(4.0)
+
+
+def test_an_all_bond_funds_duration_is_unchanged(db):
+    _dv01_fund(db, "B", dur_whole_fund=6.5, stock=0, bond=1.0)
+    assert build_fund(db, "B")["x"]["bond"]["dur"] == pytest.approx(6.5)
+
+
+def test_a_fund_with_one_percent_bonds_has_no_duration(db):
+    _dv01_fund(db, "T", dur_whole_fund=0.05, stock=0.99, bond=0.01)
+    assert build_fund(db, "T")["x"]["bond"]["dur"] is None
+
+
+def test_a_fund_with_no_bonds_and_no_duration_stays_none(db):
+    _dv01_fund(db, "S", dur_whole_fund=None, stock=1.0, bond=0)
+    assert build_fund(db, "S")["x"]["bond"]["dur"] is None

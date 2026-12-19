@@ -126,20 +126,20 @@ def test_identifier_in_a_ticker_name_raises(built_db, tmp_path):
 
 
 def test_own_ids_are_compared_whole_not_scanned(built_db, tmp_path, monkeypatch):
-    cls = "C000007800"
-    built_db.execute("INSERT OR REPLACE INTO tickers(ticker, series_key, class_id, kind, name) VALUES ('ZZZ','S000007800',?, 'mf','Zed')", (cls,))
-    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007800')")
-    _with_extra(monkeypatch, [("S000007800", {"s": "S000007800", "n": "Zed", "pos": [{"k": "BBG000B9XRY4", "t": "ZZZ"}],
-                                              "fof": [{"s": "S000007800", "w": 0.1}]})])
+    cls = "C000007807"
+    built_db.execute("INSERT OR REPLACE INTO tickers(ticker, series_key, class_id, kind, name) VALUES ('ZZZ','S000007807',?, 'mf','Zed')", (cls,))
+    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007807')")
+    _with_extra(monkeypatch, [("S000007807", {"s": "S000007807", "n": "Zed", "pos": [{"k": "BBG000B9XRY4", "t": "ZZZ"}],
+                                              "fof": [{"s": "S000007807", "w": 0.1}]})])
     m = write_site(built_db, tmp_path, sources={})
     assert json.loads((tmp_path / "tickers.json").read_text())["ZZZ"]["c"] == cls
-    assert (tmp_path / "h" / "S000007800.json").exists() and m["counts"]["dropped"] == 0
+    assert (tmp_path / "h" / "S000007807.json").exists() and m["counts"]["dropped"] == 0
 
 
 def test_a_name_holding_the_cusip_is_still_caught(built_db, tmp_path, monkeypatch):
-    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007800')")
-    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Fund 000007800 B", "pos": []}),
-                              ("S999999998", {"s": "S999999998", "n": "000007800", "pos": []})])   # equal as a whole value
+    built_db.execute("INSERT INTO positions(series_key, n, name, cusip) VALUES ('S000012762', 99, 'Odd', '000007807')")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Fund 000007807 B", "pos": []}),
+                              ("S999999998", {"s": "S999999998", "n": "000007807", "pos": []})])   # equal as a whole value
     assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 2
 
 
@@ -155,14 +155,47 @@ def _ban(db, *cusips):
 @pytest.mark.parametrize("text", ["U:037833100:5", "X:037833100", "C:037833100", "037833100", "AB037833100XYZ12345",
                                   "HWUPKR0MPOU8FGXBT395"])     # the last two: 20 characters but not a valid LEI
 def test_look_alike_ids_are_still_scanned(built_db, tmp_path, monkeypatch, text):
-    _ban(built_db, "037833100", "HWUPKR0MP", "AB037833")
+    _ban(built_db, "037833100", "OU8FGXBT3")
     _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x", "pos": [{"k": text}]})])
     assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 1
 
 
-@pytest.mark.parametrize("text", [APPLE_LEI, "C000007800", "S000007800", "BBG000B9XRY4", "C:884394", "X:SPY", "U:S000007800:12"])
+@pytest.mark.parametrize("text", [APPLE_LEI, "C000007807", "S000007807", "BBG000B9XRY2", "C:884394", "X:SPY", "U:S000007807:12"])
 def test_real_id_shapes_publish_even_when_a_window_is_banned(built_db, tmp_path, monkeypatch, text):
-    _ban(built_db, "HWUPKR0MP", "000007800", "BBG000B9X", "B9XRY4000"[:9], "884394000"[:9])
-    _ban(built_db, text[-9:] if len(text) >= 9 else "ZZZZZZZZZ")
+    windows = [text[i:i + 9] for i in range(len(text) - 8) if publish._cusip_ok(text[i:i + 9])]
+    assert windows or len(text) < 9, text         # the case only means something if a window is a real CUSIP
+    _ban(built_db, *windows)
     _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x", "pos": [{"k": text}]})])
     assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 0
+
+
+# ---- only real identifiers are banned (final review) ----
+
+def test_check_digits():
+    assert publish._cusip_ok("037833100") and publish._cusip_ok("000007807") and publish._cusip_ok("OU8FGXBT3")
+    assert not publish._cusip_ok("037833101") and not publish._cusip_ok("DEVELOPED") and not publish._cusip_ok("03783310")
+    assert publish._isin_ok("US0378331005") and publish._isin_ok("JP3633400001") and publish._isin_ok("US02079K3059")
+    assert not publish._isin_ok("US0378331006") and not publish._isin_ok("ABCDEFGHIJKL") and not publish._isin_ok("US037833100")
+
+
+def test_a_junk_word_in_an_identifier_column_does_not_drop_a_fund_that_contains_it(built_db, tmp_path, monkeypatch):
+    _ban(built_db, "DEVELOPED")                                                 # nine letters, not a CUSIP
+    built_db.execute("INSERT INTO positions(series_key, n, name, isin) VALUES ('S000012762', 98, 'Odd', 'INTERNATION')")  # 12 letters
+    built_db.execute("INSERT INTO positions(series_key, n, name, isin) VALUES ('S000012762', 99, 'Odd', 'ABCDEFGHIJKL')")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Developed markets ABCDEFGHIJKL fund", "pos": []})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 0
+
+
+def test_a_twelve_character_value_that_fails_the_isin_check_is_not_banned(built_db, tmp_path, monkeypatch):
+    built_db.execute("INSERT INTO positions(series_key, n, name, isin) VALUES ('S000012762', 99, 'Odd', 'US0378331006')")   # bad check digit
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "x US0378331006 y", "pos": []})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 0
+
+
+def test_a_real_cusip_and_a_real_isin_are_still_caught(built_db, tmp_path, monkeypatch):
+    _ban(built_db, "DEVELOPED", "037833100")
+    built_db.execute("INSERT INTO positions(series_key, n, name, isin) VALUES ('S000012762', 99, 'Odd', 'JP3633400001')")
+    _with_extra(monkeypatch, [("S999999999", {"s": "S999999999", "n": "Fund 037833100", "pos": []}),
+                              ("S999999998", {"s": "S999999998", "n": "Fund jp3633400001", "pos": []}),
+                              ("S999999997", {"s": "S999999997", "n": "Developed markets fund", "pos": []})])
+    assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 2

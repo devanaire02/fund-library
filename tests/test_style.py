@@ -146,7 +146,7 @@ def _db(tmp_path):
     pos("S_US", 3, LEIS[2], 0.19, 1000, 100)
     pos("S_US", 4, LEIS[3], -0.05, 1, 1, cat="DE")  # a short derivative: never counted
     pos("S_XUS", 1, LEIS[4], 0.60, 900, 10)
-    for lei, cik in zip(LEIS, ["1", "2", None, None, None]):
+    for lei, cik in zip(LEIS, ["1", "2", "3", None, None]):
         conn.execute("INSERT INTO securities(key, name, cik) VALUES (?,?,?)", (lei, lei, cik))
     return conn
 
@@ -170,7 +170,7 @@ def test_refresh_writes_size_and_style_and_skips_second_call(tmp_path, monkeypat
     rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
     assert rows[LEIS[0]][0] == "L" and rows[LEIS[1]][0] == "L" and rows[LEIS[2]][0] in ("M", "S")
     assert rows[LEIS[0]][1] == "V" and rows[LEIS[1]][1] == "G"          # cheap and slow vs pricey and fast
-    assert rows[LEIS[2]][1] is None and rows[LEIS[3]] == (None, None)   # no cik: size only; short: untouched
+    assert rows[LEIS[2]][1] is None and rows[LEIS[3]] == (None, None)   # no 10-K in the facts: size only; short: untouched
     assert rows[LEIS[4]] == ("L", None)                                 # non-US: size only, from its own universe
     assert store.get_meta(conn, "style_month") == "2026-12"
     assert not list((tmp_path / "tmp").glob("*.zip"))
@@ -214,3 +214,65 @@ def test_dual_class_share_tie_takes_largest():
     facts = full_facts([1] * 4, [100] * 4, [50] * 4, [20] * 4, 10)
     facts["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"].append(_inst("2026-10-20", 40))
     assert factor_table(facts, price=5.0)["sp"] == pytest.approx(100 / 40 / 5)
+
+
+# ---- waiting for identifiers (final review) ---------------------------------
+
+def test_refresh_waits_while_openfigi_has_a_backlog(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(net, "download", _fake_download(calls))
+    conn = _db(tmp_path)
+    store.set_meta(conn, "openfigi_backlog", "12")
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out["ok"] is True and "12" in out["waiting"] and not calls
+    assert store.get_meta(conn, "style_month") is None                       # the month is not locked in
+    assert conn.execute("SELECT COUNT(*) FROM securities WHERE size IS NOT NULL").fetchone()[0] == 0
+    store.set_meta(conn, "openfigi_backlog", "0")                            # tomorrow, with the backlog cleared
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    assert "waiting" not in out and store.get_meta(conn, "style_month") == "2026-12" and len(calls) == 1
+
+
+def test_refresh_waits_until_ninety_percent_of_vtis_weight_has_a_cik(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(net, "download", _fake_download(calls))
+    conn = _db(tmp_path)
+    conn.execute("UPDATE securities SET cik = NULL WHERE key = ?", (LEIS[1],))   # 0.79 of 0.99 weight is left: 80%
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out["ok"] is True and "80%" in out["waiting"] and not calls
+    assert store.get_meta(conn, "style_month") is None
+    conn.execute("UPDATE securities SET cik = '2' WHERE key = ?", (LEIS[1],))
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    assert "waiting" not in out and store.get_meta(conn, "style_month") == "2026-12"
+
+
+# ---- size and style under the key the rollup reads --------------------------
+
+def test_size_and_style_are_also_written_under_the_figi_reconciled_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    # VTI holds Alpha with no LEI of its own; another fund ties the same FIGI to LEIS[0], which is how rollup keys it
+    conn.execute("UPDATE positions SET lei = NULL, isin = 'US1111111111' WHERE series_key = 'S_US' AND n = 1")
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US1111111111', 'BBGALPHA1', 'ALP', 'Alpha Co')")
+    conn.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) VALUES ('S_OTHER', 1, 'Alpha', ?, 'US2222222222', 0.1, 'EC')",
+                 (LEIS[0],))
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US2222222222', 'BBGALPHA1', 'ALP', 'Alpha Co')")
+    conn.execute("INSERT INTO securities(key, name, cik) VALUES ('N:ALPHA', 'Alpha Co', '1')")
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
+    assert rows["N:ALPHA"] == ("L", "V")           # under VTI's own key
+    assert rows[LEIS[0]] == ("L", "V")             # and under the reconciled key
+
+
+def test_a_figi_two_leis_claim_is_not_reconciled(tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    conn.execute("UPDATE positions SET lei = NULL, isin = 'US1111111111' WHERE series_key = 'S_US' AND n = 1")
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US1111111111', 'BBGALPHA1', 'ALP', 'Alpha Co')")
+    for i, lei in enumerate((LEIS[0], LEIS[3]), start=1):
+        conn.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) VALUES ('S_OTHER', ?, 'Alpha', ?, ?, 0.1, 'EC')",
+                     (i, lei, f"US222222222{i}"))
+        conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES (?, 'BBGALPHA1', 'ALP', 'Alpha Co')", (f"US222222222{i}",))
+    conn.execute("INSERT INTO securities(key, name, cik) VALUES ('N:ALPHA', 'Alpha Co', '1')")
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
+    assert rows["N:ALPHA"] == ("L", "V") and rows[LEIS[0]] == (None, None)

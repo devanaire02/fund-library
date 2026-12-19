@@ -357,3 +357,48 @@ def test_payload_keeps_only_series_and_class_ids(db, monkeypatch):
     refresh(db, today=TODAY)
     ids = json.loads(db.execute("SELECT payload FROM fresh").fetchone()[0])["identifiers"]
     assert set(ids) == {"series_id", "class_id"}
+
+
+# ---- politeness (final review) ----
+
+def test_each_fetch_is_a_single_attempt(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+    seen = []
+
+    def fake(url, **kw):
+        seen.append(kw)
+        return ti()
+    monkeypatch.setattr(net, "get_json", fake)
+    refresh(db, today=TODAY)
+    assert seen == [{"attempts": 1}]
+
+
+def test_a_429_stops_the_run(db, monkeypatch):
+    for t, s in (("AAA", "S_A"), ("BBB", "S_B"), ("CCC", "S_C")):
+        add_etf(db, t, s)
+    calls = stub(monkeypatch, {"AAA": ti(), "BBB": 429, "CCC": ti()})
+    out = refresh(db, today=TODAY)
+    assert [c.rsplit("/", 1)[1] for c in calls] == ["aaa.json", "bbb.json"]          # CCC is left for tomorrow
+    assert out["fetched"] == 2 and "429" in out["stopped"]
+    assert db.execute("SELECT reason FROM fresh WHERE series_key = 'S_B'").fetchone()[0] == "fetch failed: 429"
+
+
+def test_other_errors_do_not_stop_the_run_or_report_stopped(db, monkeypatch):
+    add_etf(db, "AAA", "S_A")
+    add_etf(db, "BBB", "S_B")
+    calls = stub(monkeypatch, {"AAA": 503, "BBB": ti()})
+    assert "stopped" not in refresh(db, today=TODAY) and len(calls) == 2
+
+
+def test_a_404_is_not_asked_again_for_seven_days(db, monkeypatch):
+    add_etf(db, "ZZZ", "S_Z")
+    add_etf(db, "AAA", "S_A")
+    stub(monkeypatch, {"ZZZ": 404, "AAA": ti()})
+    refresh(db, today=date(2026, 12, 12))
+    calls = stub(monkeypatch, {"ZZZ": 404, "AAA": ti()})
+    refresh(db, today=date(2026, 12, 18))                      # 6 days on: ZZZ is skipped, AAA is asked
+    assert [c.rsplit("/", 1)[1] for c in calls] == ["aaa.json"]
+    assert db.execute("SELECT checked FROM fresh WHERE series_key = 'S_Z'").fetchone()[0] == "2026-12-12"
+    calls = stub(monkeypatch, {"ZZZ": 404, "AAA": ti()})
+    refresh(db, today=date(2026, 12, 19))                      # 7 days on: asked again
+    assert sorted(c.rsplit("/", 1)[1] for c in calls) == ["aaa.json", "zzz.json"]
