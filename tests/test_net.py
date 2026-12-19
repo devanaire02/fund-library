@@ -68,3 +68,36 @@ def test_retry_after_is_honored_and_capped(monkeypatch):
     monkeypatch.setattr(net, "_open", lambda req, timeout: next(replies))
     assert net.get("https://api.gleif.org/x") == b"ok"
     assert 60 in waits
+
+
+def test_truncated_read_is_retried_then_fetch_error(monkeypatch):
+    import http.client
+    monkeypatch.setattr(net, "_sleep", lambda s: None)
+    calls = []
+
+    def boom(req, timeout):
+        calls.append(1)
+        raise http.client.IncompleteRead(b"par", 10)
+
+    monkeypatch.setattr(net, "_open", boom)
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://api.gleif.org/x")
+    assert e.value.status is None and len(calls) == 4
+
+
+def test_sec_hosts_share_one_rate_limit(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    stamps = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: stamps.append(time.monotonic()) or FakeResp(200, b"{}"))
+    for url in ("https://www.sec.gov/a", "https://data.sec.gov/b", "https://www.sec.gov/c", "https://data.sec.gov/d"):
+        net.get(url)
+    assert stamps[3] - stamps[0] >= 0.59
+
+
+def test_other_sec_hosts_are_throttled_too(monkeypatch):
+    monkeypatch.setenv("SEC_USER_AGENT", "test")
+    stamps = []
+    monkeypatch.setattr(net, "_open", lambda req, timeout: stamps.append(time.monotonic()) or FakeResp(200, b"{}"))
+    for _ in range(3):
+        net.get("https://efts.sec.gov/x")
+    assert stamps[2] - stamps[0] >= 0.39

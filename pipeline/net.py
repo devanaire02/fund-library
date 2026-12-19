@@ -6,6 +6,7 @@ User-Agent rule. Everything else imports this; nothing else imports urllib.
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import os
 import threading
@@ -24,6 +25,7 @@ HOST_RATE = {
     "query.wikidata.org": 1,
     "api.tiingo.com": 1,
 }
+SEC_RATE = 5  # requests a second, shared by every *.sec.gov host
 TOOL_AGENT = "aai-fund-library (+https://github.com/devanaire02/fund-library)"
 RETRY_STATUS = {429, 500, 502, 503, 504}
 ATTEMPTS = 4
@@ -79,14 +81,16 @@ def _user_agent(host: str) -> str:
 
 
 def _throttle(host: str) -> None:
-    rate = HOST_RATE.get(host)
+    sec = _is_sec(host)
+    rate = HOST_RATE.get(host) or (SEC_RATE if sec else None)
     if not rate:
         return
+    key = "sec.gov" if sec else host  # SEC's limit is per requester, across all its hosts
     gap = 1.0 / rate
     with _lock:
         now = time.monotonic()
-        slot = max(now, _next_slot.get(host, 0.0))
-        _next_slot[host] = slot + gap
+        slot = max(now, _next_slot.get(key, 0.0))
+        _next_slot[key] = slot + gap
     if slot > now:
         _sleep(slot - now)
 
@@ -112,7 +116,7 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None,
         wait = None
         try:
             resp = _open(req, timeout)
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (OSError, http.client.HTTPException):  # URLError, timeouts, SSL, truncated reads
             last_status = None
         else:
             last_status = resp.status
