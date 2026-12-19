@@ -188,7 +188,7 @@ def test_load_bulk_fixture_details(tmp_path):
     assert load_bulk(c, fixture_zip(tmp_path)) == 3
     vf = c.execute("select name, lei, net_assets, report_date, filed, form, accession, url, dur, ig from funds "
                    "where series_key='S000012762'").fetchone()
-    assert vf[0] == "Vanguard Target Retirement 2050 Fund".upper() or vf[0]                     # name as filed
+    assert vf[0] == "VANGUARD TARGET RETIREMENT 2050 FUND"                                      # name as filed
     assert vf[3] == "2026-06-30" and vf[4] == "2026-08-28" and vf[5] == "NPORT-P"               # REPORT_DATE, not the year end
     assert vf[6] == "0000752177-26-000400"
     assert vf[7] == "https://www.sec.gov/Archives/edgar/data/752177/000075217726000400/"        # registrant CIK, not the agent's
@@ -247,6 +247,18 @@ def test_identifiers_with_several_rows_never_duplicate_positions(tmp_path):
     load_bulk(c, b.write())
     rows = c.execute("select n, isin, ticker from positions order by n").fetchall()
     assert rows == [(1, "US0378331005", "AAPL.X"), (2, None, None)]                   # first non-empty of each, one row per holding
+
+
+def test_all_zero_isin_is_none_and_never_masks_a_real_one(tmp_path):
+    b = Bulk(tmp_path)
+    b.filing("0000000001-26-000001", holdings=0)
+    h1, h2 = b.holding("0000000001-26-000001"), b.holding("0000000001-26-000001")
+    b.ident += [{"HOLDING_ID": h1, "IDENTIFIERS_ID": "1", "IDENTIFIER_ISIN": "000000000000", "IDENTIFIER_TICKER": ""},
+                {"HOLDING_ID": h1, "IDENTIFIERS_ID": "2", "IDENTIFIER_ISIN": "US0378331005", "IDENTIFIER_TICKER": ""},
+                {"HOLDING_ID": h2, "IDENTIFIERS_ID": "3", "IDENTIFIER_ISIN": "000000000000", "IDENTIFIER_TICKER": ""}]
+    c = db(tmp_path)
+    load_bulk(c, b.write())
+    assert c.execute("select isin from positions order by n").fetchall() == [("US0378331005",), (None,)]
 
 
 def test_unknown_is_never_zero_and_negatives_kept(tmp_path):
@@ -444,13 +456,25 @@ def test_catch_up_caps_at_ten_days_and_sets_daily_through(tmp_path, monkeypatch)
     assert days[0] == date(2026, 10, 15) and store.get_meta(c, "daily_through") == "2026-10-28"
 
 
-def test_catch_up_stops_at_yesterday_and_skips_weekends(tmp_path, monkeypatch):
+def test_catch_up_leaves_yesterday_for_the_next_run(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-12-16")
+    days = []
+    monkeypatch.setattr(edgar, "form_idx", lambda day: days.append(day) or [])
+    catch_up(c, date(2026, 12, 19))
+    assert days == [date(2026, 12, 17)] and store.get_meta(c, "daily_through") == "2026-12-17"   # not the 18th (yesterday)
+    days.clear()
+    catch_up(c, date(2026, 12, 20))
+    assert days == [date(2026, 12, 18)]
+
+
+def test_catch_up_stops_two_days_back_and_skips_weekends(tmp_path, monkeypatch):
     c = db(tmp_path)
     store.set_meta(c, "daily_through", "2026-12-17")
     days = []
     monkeypatch.setattr(edgar, "form_idx", lambda day: days.append(day) or [])
-    catch_up(c, date(2026, 12, 21))                                   # Monday: yesterday is Sunday
-    assert days == [date(2026, 12, 18)] and store.get_meta(c, "daily_through") == "2026-12-20"
+    catch_up(c, date(2026, 12, 21))                                   # Monday: two days back is Saturday
+    assert days == [date(2026, 12, 18)] and store.get_meta(c, "daily_through") == "2026-12-19"
     days.clear()
     catch_up(c, date(2026, 12, 21))
     assert days == []
@@ -469,7 +493,7 @@ def test_catch_up_retries_a_day_whose_fetch_failed(tmp_path, monkeypatch):
                         if day == date(2026, 12, 17) else [])
     monkeypatch.setattr(net, "get", lambda *a, **k: (_ for _ in ()).throw(net.FetchError(503, "x")))
     assert catch_up(c, date(2026, 12, 19)) == 0
-    assert store.get_meta(c, "daily_through") == "2026-12-18"           # moves on ...
+    assert store.get_meta(c, "daily_through") == "2026-12-17"           # moves on ...
     assert json.loads(store.get_meta(c, "daily_retry")) == {"2026-12-17": 1}   # ... but remembers the failed day
     monkeypatch.setattr(net, "get", lambda *a, **k: nport_xml())
     assert catch_up(c, date(2026, 12, 19)) == 1

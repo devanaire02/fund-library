@@ -30,6 +30,7 @@ BULK_URL = "https://www.sec.gov/files/dera/data/form-n-port-data-sets/{q}_nport.
 FILING_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/primary_doc.xml"
 FORMS = ("NPORT-P", "NPORT-P/A")
 AMENDMENT = "NPORT-P/A"
+LAG_DAYS = 2           # catch_up stops two days back: see catch_up
 MAX_DAYS = 10          # weekdays of daily filings read in one run
 MAX_RETRIES = 5        # runs a failed day is retried before it is left to the next quarterly bulk set
 COLD_START_QUARTERS = 4
@@ -198,7 +199,7 @@ def _build_tables(con, files: dict[str, Path]) -> None:
         ORDER BY rd DESC, (form = 'NPORT-P/A') DESC, filed DESC NULLS LAST, acc DESC) rn FROM cand WHERE sk IS NOT NULL AND rd IS NOT NULL)
         WHERE rn = 1""")
     con.execute(f"""CREATE TABLE ident AS SELECT HOLDING_ID hid,
-        arg_min(IDENTIFIER_ISIN, try_cast(IDENTIFIERS_ID AS BIGINT)) FILTER (WHERE upper(trim(coalesce(IDENTIFIER_ISIN, ''))) NOT IN ('', 'N/A')) isin,
+        arg_min(IDENTIFIER_ISIN, try_cast(IDENTIFIERS_ID AS BIGINT)) FILTER (WHERE upper(trim(coalesce(IDENTIFIER_ISIN, ''))) NOT IN ('', 'N/A') AND NOT regexp_matches(trim(IDENTIFIER_ISIN), '^0+$')) isin,
         arg_min(IDENTIFIER_TICKER, try_cast(IDENTIFIERS_ID AS BIGINT)) FILTER (WHERE upper(trim(coalesce(IDENTIFIER_TICKER, ''))) NOT IN ('', 'N/A')) ticker
         FROM {_csv(files['IDENTIFIERS'])} GROUP BY 1""")
     con.execute(f"""CREATE TABLE pos AS SELECT h.ACCESSION_NUMBER acc, try_cast(h.HOLDING_ID AS BIGINT) hid, h.ISSUER_NAME, h.ISSUER_TITLE,
@@ -221,7 +222,7 @@ def _bulk_fund(r: dict) -> dict:
 def _bulk_position(n: int, row: tuple) -> dict:
     (_, _, name, title, lei, cusip, isin, ticker, pct, value, balance, unit, asset, other_asset, issuer, other_issuer, country, deriv) = row
     pct = _num(pct)
-    return {"n": n, "name": _clean(name), "title": _clean(title), "lei": _ident(lei), "cusip": _ident(cusip), "isin": _clean(isin),
+    return {"n": n, "name": _clean(name), "title": _clean(title), "lei": _ident(lei), "cusip": _ident(cusip), "isin": _ident(isin),
             "ticker": _clean(ticker), "pct": None if pct is None else pct / 100, "value_usd": _num(value), "balance": _num(balance),
             "unit": _clean(unit), "asset_cat": _clean(other_asset) or _clean(asset), "issuer_cat": _clean(other_issuer) or _clean(issuer),
             "country": _clean(country), "deriv_cat": _clean(deriv)}
@@ -395,7 +396,11 @@ def daily(conn, day: date) -> int:
 
 
 def catch_up(conn, today: date) -> int:
-    """Run `daily` for each weekday after `daily_through` up to yesterday, at most MAX_DAYS a run.
+    """Run `daily` for each weekday after `daily_through` up to today minus two days (LAG_DAYS), at most MAX_DAYS a run.
+
+    The lag is deliberate: EDGAR posts a day's form index that evening, and `edgar.form_idx` returns [] for a
+    404, so an early-morning run cannot tell yesterday's not-yet-posted index from a holiday. Reading it would
+    silently lose that day's filings until the next bulk set.
 
     With no `daily_through` it starts the day after the loaded bulk quarter ends. A day that had failed
     fetches stays in meta `daily_retry` and is tried again first on the next runs (MAX_RETRIES times).
@@ -421,7 +426,7 @@ def catch_up(conn, today: date) -> int:
         log.warning("catch_up: no daily_through and no bulk quarter loaded; nothing to start from")
         store.set_meta(conn, "daily_retry", json.dumps(retry))
         return written
-    end, d, done = today - timedelta(days=1), start, 0
+    end, d, done = today - timedelta(days=LAG_DAYS), start, 0
     while d <= end and done < MAX_DAYS:
         if d.weekday() < 5:
             w, failed = _daily(conn, d)
