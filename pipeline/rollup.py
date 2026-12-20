@@ -82,7 +82,8 @@ class Tickers:
 
     def __init__(self, conn):
         listed = set()
-        self._us: dict[str, list[tuple]] = {}         # plain lines: US listings, or listings whose place is unknown
+        self._us: dict[str, list[tuple]] = {}         # plain lines: US listings
+        self._unknown: dict[str, list[tuple]] = {}    # listings whose market is not known
         self._abroad: dict[tuple[str, str], list[tuple]] = {}   # (code, country) -> listings on that market
         for key, ticker, country, n, lei in conn.execute(
                 "SELECT l.key, l.ticker, l.country, l.n, s.lei FROM listings l LEFT JOIN securities s ON s.key = l.key "
@@ -92,7 +93,9 @@ class Tickers:
             if not t:
                 continue
             cand = (key, (lei or "").strip() or None, n or 0)
-            if country in (None, "US"):
+            if country is None:
+                self._unknown.setdefault(t, []).append(cand)
+            elif country == "US":
                 self._us.setdefault(t, []).append(cand)
             if country:
                 self._abroad.setdefault((t, country), []).append(cand)
@@ -104,8 +107,10 @@ class Tickers:
                 self._primary.setdefault(t, []).append((key, (lei or "").strip() or None, country, key in listed))
 
     def plain(self, ticker: str) -> list[tuple]:
-        """Candidates for a plain (US) line: its listings, and companies whose own row carries it but have no listing."""
-        return self._us.get(ticker, []) + [(k, lei, 0) for k, lei, _, listed in self._primary.get(ticker, []) if not listed]
+        """Candidates for a plain (US) line: its US listings (listings whose market is unknown only when there is no US
+        one), and companies whose own row carries it but have no listing."""
+        listed = self._us.get(ticker) or self._unknown.get(ticker, [])
+        return listed + [(k, lei, 0) for k, lei, _, has in self._primary.get(ticker, []) if not has]
 
     def abroad(self, code: str, country: str) -> list[tuple]:
         """Candidates for a CODE.XX line: listings of CODE on that market, and companies of that country whose own row

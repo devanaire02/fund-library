@@ -548,6 +548,19 @@ def test_one_familys_many_series_do_not_swing_a_ticker(db, monkeypatch):
     assert keys(db, "AMZN") == [AMZN_LEI]
 
 
+def test_an_unknown_market_competes_for_a_plain_line_only_without_a_us_listing(db, monkeypatch):
+    figi(db, "US0000000AL1", "BBG0000ALVUS", "ALV", "AUTOLIV INC")
+    figi(db, "DE0008404005", "BBG0000ALVDE", "ALV", "ALLIANZ SE", exch="Q9")    # an exchange code not in the map
+    for s in ("F1", "F2"):
+        hold(db, s, "US0000000AL1", AMZN_LEI, "Autoliv Inc")
+    for s in ("F3", "F4", "F5", "F6", "F7"):
+        hold(db, s, "DE0008404005", OTHER_LEI, "Allianz SE", "DE")
+    figi(db, "XS0000000099", "BBG0000ONLY1", "ONLY", "ONLY CO", exch="Q9")
+    hold(db, "F8", "XS0000000099", FANUC_LEI, "Only Co", "LU")
+    securities(db, monkeypatch)
+    assert keys(db, "ALV", "ONLY") == [AMZN_LEI, FANUC_LEI]    # the US listing; an unknown market when nothing else
+
+
 def test_refresh_logs_the_lines_left_unmatched(db, monkeypatch, caplog):
     add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI)
     accept_fresh(db, "S_A", {**ti(), "holdings": {"AAPL": 6.0, "ZZZZ": 1.5, "9999.TW": 0.5}})
