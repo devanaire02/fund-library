@@ -31,6 +31,7 @@ FY_MATCH_DAYS = 45            # FY-3 is the annual period ending within this of 
 STALE_DAYS = 400              # a series whose newest year trails the others by more than this is ignored
 WARN_AFTER_DAYS = 7          # a style month that has waited longer than this prints a warning
 MIN_CIK_SHARE = 0.90          # the month waits until this share of VTI's long weight has a CIK
+STYLE_KEYS = "2"              # bump whenever how positions are keyed changes, so this month's grid is redone on the new keys
 
 EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet")
@@ -233,11 +234,11 @@ def _series_key(conn, ticker: str) -> str | None:
     return row[0] if row and row[0] else None
 
 
-def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float], dict[str, str]]:
-    """(weights, prices, alternate keys) by issuer key for one fund's common-stock positions.
+def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]]:
+    """(weights, prices) by issuer key for one fund's common-stock positions.
 
-    The alternate key is the one `rollup` reads the same position under (`identify.position_key`): a position takes the
-    LEI that most positions holding its FIGI name across the library, when that LEI holds two thirds of them.
+    Keyed as `rollup` and the securities table key the same positions (`identify.position_key`), so a position filed with
+    no LEI, or a stray one, is sized under the key it is published under and finds that row's CIK.
     """
     idmap = {r[0]: {"figi": r[1], "ticker": r[2], "name": r[3]}
              for r in conn.execute("SELECT id, figi, ticker, name FROM idmap")}
@@ -245,7 +246,6 @@ def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]
     cols = ("n", "name", "title", "lei", "cusip", "isin", "ticker", "pct", "value_usd", "balance", "unit", "asset_cat")
     weights: dict[str, float] = {}
     prices: dict[str, tuple[float, float]] = {}
-    alts: dict[str, str] = {}
     for row in conn.execute(f"SELECT series_key, {', '.join(cols)} FROM positions WHERE series_key = ?", (series_key,)):
         pos = dict(zip(("series_key",) + cols, row))
         if not pos["pct"] or pos["pct"] <= 0 or pos["asset_cat"] not in ("EC", "EP"):
@@ -253,17 +253,14 @@ def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]
         ident = pos["isin"] or pos["cusip"]
         idrow = idmap.get(ident)
         try:
-            key = identify.issuer_key(pos, idrow)
+            key = identify.position_key(pos, idrow, figi_lei)
         except ValueError:
             continue
         weights[key] = weights.get(key, 0.0) + pos["pct"]
-        alt = identify.position_key(pos, idrow, figi_lei)
-        if alt != key:
-            alts[key] = alt
         v, b = pos["value_usd"], pos["balance"]
         if pos["unit"] == "NS" and b and b > 0 and v and v > 0 and v > prices.get(key, (0.0, 0.0))[0]:
             prices[key] = (v, v / b)
-    return weights, {k: p for k, (_, p) in prices.items()}, alts
+    return weights, {k: p for k, (_, p) in prices.items()}
 
 
 def _waiting(conn, today: dt.date, reason: str) -> dict:
@@ -282,13 +279,17 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     """Once a month: size for every stock in VTI / VXUS, style where a 10-K gives factors."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
     month = today.strftime("%Y-%m")
+    if store.get_meta(conn, "style_keys") != STYLE_KEYS:      # positions are keyed differently: redo this month once
+        with store.transaction(conn):
+            store.delete_meta(conn, "style_month")
+            store.set_meta(conn, "style_keys", STYLE_KEYS)
     if store.get_meta(conn, "style_month") == month:
         return {"skipped": True, "month": month}
     us_series, xus_series = _series_key(conn, "VTI"), _series_key(conn, "VXUS")
     if not us_series or not xus_series:
         return {"ok": False, "reason": "VTI or VXUS has no series"}
-    us_w, us_price, us_alt = _universe(conn, us_series)
-    xus_w, _, xus_alt = _universe(conn, xus_series)
+    us_w, us_price = _universe(conn, us_series)
+    xus_w, _ = _universe(conn, xus_series)
     if not us_w or not xus_w:
         return {"ok": False, "reason": "VTI or VXUS has no positions"}
     # no CIK without a ticker, and no ticker until OpenFIGI has mapped the identifier: a month locked in now stays blank.
@@ -328,14 +329,6 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     sizes = dict(xus_band)
     sizes.update(us_band)                     # a name in both markets takes its US band
     grid_style = dict(us_style)
-    # the key the rollup reads a position under can differ from the one it was sized under (FIGI -> LEI); write both,
-    # and let a name that was sized under that key in its own right keep its own band
-    for alts in (us_alt, xus_alt):
-        for k, alt in alts.items():
-            if k in sizes and alt not in sizes:
-                sizes[alt] = sizes[k]
-                if k in us_style and alts is us_alt:
-                    grid_style[alt] = us_style[k]
     placed = [k for (k,) in conn.execute("SELECT key FROM securities") if k in sizes]
     with store.transaction(conn):
         conn.execute("UPDATE securities SET size = NULL, style = NULL")   # nothing keeps a stale grid position

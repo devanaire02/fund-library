@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from pipeline import net, store, style
+from pipeline import classify, net, store, style
 from pipeline.style import factor_table, size_bands, styles
 from tests.helpers import load
 
@@ -274,34 +274,56 @@ def test_refresh_waits_until_ninety_percent_of_vtis_weight_has_a_cik(tmp_path, m
     assert "waiting" not in out and store.get_meta(conn, "style_month") == "2026-12"
 
 
-# ---- size and style under the key the rollup reads --------------------------
+# ---- size and style under the key the rollup reads ----------------------------------------
+# Securities rows come from classify.build_securities, as in a build: no row is put in by hand under a key it never makes.
 
-def test_size_and_style_are_also_written_under_the_figi_reconciled_key(tmp_path, monkeypatch):
+STRAY_LEI = "549300STRAYLEI000099"
+
+
+def _alpha(conn, monkeypatch, vti_lei, other_leis, ciks=None):
+    """VTI's biggest holding (Alpha) filed under `vti_lei` (None: no LEI); other funds hold the same FIGI under `other_leis`."""
+    conn.execute("UPDATE positions SET lei = ?, isin = 'US1111111111' WHERE series_key = 'S_US' AND n = 1", (vti_lei,))
+    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US1111111111', 'BBGALPHA1', 'ALP', 'Alpha Co')")
+    for i, lei in enumerate(other_leis, start=1):
+        conn.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) VALUES (?, 1, 'Alpha', ?, ?, 0.1, 'EC')",
+                     (f"S_OTHER{i}", lei, f"US22222222{i:02d}"))
+        conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES (?, 'BBGALPHA1', 'ALP', 'Alpha Co')", (f"US22222222{i:02d}",))
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: ciks or {})
+    classify.build_securities(conn)
+
+
+@pytest.mark.parametrize("vti_lei", [None, STRAY_LEI])
+def test_a_remapped_vti_position_is_sized_and_counts_toward_cik_coverage(tmp_path, monkeypatch, vti_lei):
     monkeypatch.setattr(net, "download", _fake_download([]))
     conn = _db(tmp_path)
-    # VTI holds Alpha with no LEI of its own; another fund ties the same FIGI to LEIS[0], which is how rollup keys it
-    conn.execute("UPDATE positions SET lei = NULL, isin = 'US1111111111' WHERE series_key = 'S_US' AND n = 1")
-    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US1111111111', 'BBGALPHA1', 'ALP', 'Alpha Co')")
-    conn.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) VALUES ('S_OTHER', 1, 'Alpha', ?, 'US2222222222', 0.1, 'EC')",
-                 (LEIS[0],))
-    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US2222222222', 'BBGALPHA1', 'ALP', 'Alpha Co')")
-    conn.execute("INSERT INTO securities(key, name, cik) VALUES ('N:ALPHA', 'Alpha Co', '1')")
-    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    _alpha(conn, monkeypatch, vti_lei, [LEIS[0]] * 3)                  # three registrants tie the FIGI to LEIS[0]
+    keys = {k for (k,) in conn.execute("SELECT key FROM securities")}
+    assert "N:ALPHA" not in keys and STRAY_LEI not in keys              # the rollup and the securities table read LEIS[0]
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out.get("ok") and not out.get("waiting"), out                # its 60% of VTI has LEIS[0]'s CIK
+    assert out["us_names"] == 3
     rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
-    assert rows["N:ALPHA"] == ("L", "V")           # under VTI's own key
-    assert rows[LEIS[0]] == ("L", "V")             # and under the reconciled key
+    assert rows[LEIS[0]] == ("L", "V")
 
 
 def test_a_figi_two_leis_claim_is_not_reconciled(tmp_path, monkeypatch):
     monkeypatch.setattr(net, "download", _fake_download([]))
     conn = _db(tmp_path)
-    conn.execute("UPDATE positions SET lei = NULL, isin = 'US1111111111' WHERE series_key = 'S_US' AND n = 1")
-    conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES ('US1111111111', 'BBGALPHA1', 'ALP', 'Alpha Co')")
-    for i, lei in enumerate((LEIS[0], LEIS[3]), start=1):
-        conn.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) VALUES ('S_OTHER', ?, 'Alpha', ?, ?, 0.1, 'EC')",
-                     (i, lei, f"US222222222{i}"))
-        conn.execute("INSERT INTO idmap(id, figi, ticker, name) VALUES (?, 'BBGALPHA1', 'ALP', 'Alpha Co')", (f"US222222222{i}",))
-    conn.execute("INSERT INTO securities(key, name, cik) VALUES ('N:ALPHA', 'Alpha Co', '1')")
+    _alpha(conn, monkeypatch, None, [LEIS[0], LEIS[3]], ciks={"0": {"ticker": "ALP", "cik_str": 1}})
+    assert conn.execute("SELECT cik FROM securities WHERE key = 'N:ALPHA'").fetchone() == ("1",)   # its CIK by ticker
     style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
     rows = {k: (s, st) for k, s, st in conn.execute("SELECT key, size, style FROM securities")}
     assert rows["N:ALPHA"] == ("L", "V") and rows[LEIS[0]] == (None, None)
+
+
+def test_a_change_in_how_positions_are_keyed_redoes_this_month_once(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(net, "download", _fake_download(calls))
+    conn = _db(tmp_path)
+    store.set_meta(conn, "style_month", "2026-12")                    # built this month under the old keys
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    assert not out.get("skipped") and len(calls) == 1
+    assert store.get_meta(conn, "style_keys") == style.STYLE_KEYS and store.get_meta(conn, "style_month") == "2026-12"
+    assert style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 21)).get("skipped") and len(calls) == 1
+    store.set_meta(conn, "style_keys", "1")                            # an older marker: once more
+    assert not style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 22)).get("skipped") and len(calls) == 2
