@@ -61,6 +61,7 @@ def built_db_path(tmp_path_factory):
         tickers.refresh(conn)
         holdings.load_bulk(conn, zpath)
         store.set_meta(conn, "daily_through", "2026-10-01")
+        store.set_meta(conn, "rr_loader", fees.RR_LOADER)
         store.set_meta(conn, "rr_loaded", "2026-09")
         fees.refresh_monthly(conn)
         classify.build_securities(conn)

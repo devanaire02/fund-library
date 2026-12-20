@@ -70,6 +70,10 @@ def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
     conn.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
 
 
+def delete_meta(conn: sqlite3.Connection, key: str) -> None:
+    conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+
+
 def replace_fund(conn: sqlite3.Connection, fund: dict, positions: list[dict]) -> bool:
     """Replace a fund row and all of its positions in one transaction. True if it wrote.
 

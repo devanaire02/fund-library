@@ -286,8 +286,14 @@ def stub(monkeypatch, zips, extra=None):
 NO_OVR = {"funds": {}}
 
 
+def loaded_through(conn, month):
+    """A database the current loader has already read up to `month` (so no reload is due)."""
+    store.set_meta(conn, "rr_loader", fees.RR_LOADER)
+    store.set_meta(conn, "rr_loaded", month)
+
+
 def test_monthly_sets_rr_loaded_to_newest_loaded_month(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-09")
+    loaded_through(conn, "2026-09")
     z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060), fact("AvgAnnlRtrPct", .1, qtrs=4)])
     z11 = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055), fact("AvgAnnlRtrPct", .2, qtrs=4)],
                    sub=[sub("A1", filed="2026-11-20")])
@@ -304,7 +310,7 @@ def test_monthly_sets_rr_loaded_to_newest_loaded_month(tmp_path, monkeypatch, co
 
 
 def test_monthly_older_filing_does_not_replace_newer(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .004, .004, '2026-12-01', 'sec_xbrl')")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
@@ -325,7 +331,7 @@ def test_monthly_first_run_starts_18_months_back_and_all_404_leaves_meta(tmp_pat
 
 
 def test_monthly_404_gap_in_the_middle_is_skipped(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-08")
+    loaded_through(conn, "2026-08")
     z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)])
     stub(monkeypatch, {BASE + "2026-10_rr1.zip": z})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
@@ -335,7 +341,7 @@ def test_monthly_404_gap_in_the_middle_is_skipped(tmp_path, monkeypatch, conn):
 
 
 def test_monthly_server_error_stops_and_keeps_progress(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-08")
+    loaded_through(conn, "2026-08")
     z = make_zip(tmp_path, "m09", num=[fact("ExpensesOverAssets", .0060)])
     stub(monkeypatch, {BASE + "2026-09_rr1.zip": z}, extra={BASE + "2026-10_rr1.zip": net.FetchError(503, "u")})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
@@ -344,7 +350,7 @@ def test_monthly_server_error_stops_and_keeps_progress(tmp_path, monkeypatch, co
 
 
 def test_monthly_corrupt_zip_stops_with_nothing_written(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-09")
+    loaded_through(conn, "2026-09")
     stub(monkeypatch, {BASE + "2026-10_rr1.zip": b"not a zip at all"})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
     out = fees.refresh_monthly(conn)
@@ -354,7 +360,7 @@ def test_monthly_corrupt_zip_stops_with_nothing_written(tmp_path, monkeypatch, c
 
 
 def test_monthly_overrides_applied_last(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)])
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
     ovr = {"funds": {"SPY": {"kind": "etf", "series_key": "C:884394", "cik": "884394", "name": "SPDR S&P 500 ETF Trust",
@@ -372,7 +378,7 @@ def test_monthly_overrides_applied_last(tmp_path, monkeypatch, conn):
 
 def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch, fresh):
     c = fresh()
-    store.set_meta(c, "rr_loaded", "2026-10")
+    loaded_through(c, "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000100045"),
                                        fact("ExpensesOverAssets", .0001, series="S000006027", cls="C000999999")],
                  scn=[scn_row(series="S000006027", cls="C000100045"), scn_row(series="S000006027", cls="C000999999", ticker="ZZZ")])
@@ -387,7 +393,7 @@ def test_monthly_precision_fix_from_instance(tmp_path, monkeypatch, fresh):
 
 def test_monthly_instance_fetch_failure_keeps_dataset_value(tmp_path, monkeypatch, fresh):
     c = fresh()
-    store.set_meta(c, "rr_loaded", "2026-10")
+    loaded_through(c, "2026-10")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0001)])
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z},
          extra={"https://www.sec.gov/Archives/edgar/data/111/A1/inst_htm.xml": net.FetchError(500, "u")})
@@ -479,7 +485,7 @@ def test_daily_caps_at_200_filings(tmp_path, monkeypatch, fresh):
 
 
 def test_a_tickerinside_fee_row_never_blocks_a_later_sec_row(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     # TickerInside's row carries a date later than the filing it republishes
     conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .009, .009, '2026-12-15', 'tickerinside')")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
@@ -490,7 +496,7 @@ def test_a_tickerinside_fee_row_never_blocks_a_later_sec_row(tmp_path, monkeypat
 
 
 def test_a_sec_row_still_does_not_replace_a_newer_sec_row(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     conn.execute("INSERT INTO fees(class_id, gross, net, filed, src) VALUES ('C1', .004, .004, '2026-12-01', 'sec_rr')")
     z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
@@ -500,7 +506,7 @@ def test_a_sec_row_still_does_not_replace_a_newer_sec_row(tmp_path, monkeypatch,
 
 
 def test_monthly_reports_a_failed_month_in_error(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     stub(monkeypatch, {}, extra={BASE + "2026-11_rr1.zip": net.FetchError(503, "u")})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
     out = fees.refresh_monthly(conn)
@@ -533,7 +539,7 @@ def test_first_run_loads_quarter_files_for_old_months_and_monthly_for_recent(tmp
 
 
 def test_a_month_whose_monthly_file_is_missing_falls_back_to_its_quarter(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2026-06")
+    loaded_through(conn, "2026-06")
     z = make_zip(tmp_path, "q3", num=[fact("ExpensesOverAssets", .0070)], sub=[sub("A1", filed="2026-09-01")])
     asked = stub(monkeypatch, {_q("2026q3"): z})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
@@ -547,7 +553,7 @@ def test_a_month_whose_monthly_file_is_missing_falls_back_to_its_quarter(tmp_pat
 
 
 def test_a_past_year_with_no_quarter_file_falls_back_to_the_year_file(tmp_path, monkeypatch, conn):
-    store.set_meta(conn, "rr_loaded", "2024-10")
+    loaded_through(conn, "2024-10")
     monkeypatch.setattr(fees, "_today", lambda: date(2025, 3, 10))
     z = make_zip(tmp_path, "y24", num=[fact("ExpensesOverAssets", .0080)], sub=[sub("A1", filed="2024-12-01")])
     asked = []
@@ -578,7 +584,7 @@ def test_each_fallback_file_is_fetched_once_even_when_missing(tmp_path, monkeypa
 
 
 def test_monthly_logs_files_loaded_and_skipped(tmp_path, monkeypatch, conn, caplog):
-    store.set_meta(conn, "rr_loaded", "2026-09")
+    loaded_through(conn, "2026-09")
     z = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)])
     stub(monkeypatch, {_q("2026-10"): z})
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
@@ -636,7 +642,7 @@ def test_the_zip_body_is_not_held_by_any_caller_while_it_is_parsed(tmp_path, mon
     stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
     monkeypatch.setattr(fees, "_today", lambda: date(2026, 11, 20))
     monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
-    store.set_meta(conn, "rr_loaded", "2026-10")
+    loaded_through(conn, "2026-10")
     real = fees.parse_rr
     held = []
 
@@ -650,3 +656,86 @@ def test_the_zip_body_is_not_held_by_any_caller_while_it_is_parsed(tmp_path, mon
     monkeypatch.setattr(fees, "parse_rr", parse)
     out = fees.refresh_monthly(conn)
     assert out["files"] == ["2026-11"] and held == []
+
+
+# ---- the loader version: months read by an older loader are read again once ----
+
+def _old_months_sec(tmp_path):
+    zips = {_q(q): make_zip(tmp_path, q, num=[fact("ExpensesOverAssets", 0.0100)], sub=[sub("A1", filed="2026-01-15")])
+            for q in ["2025q2", "2025q3", "2025q4", "2026q1", "2026q2", "2026q3"]}
+    zips[_q("2026-10")] = make_zip(tmp_path, "m10", num=[fact("ExpensesOverAssets", .0060)], sub=[sub("A1", filed="2026-10-20")])
+    zips[_q("2026-11")] = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)], sub=[sub("A1", filed="2026-11-20")])
+    return zips
+
+
+def test_loader_change_rereads_old_months(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-11")             # what the first live run left: no rr_loader, months skipped
+    # a class that only the quarter files carry: its fee can only appear if the old months are read again
+    zips = _old_months_sec(tmp_path)
+    zips[_q("2025q4")] = make_zip(tmp_path, "q4only", num=[fact("ExpensesOverAssets", .0123)], sub=[sub("A1", filed="2025-12-15")])
+    asked = stub(monkeypatch, zips)
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert out["error"] is None and _q("2025q4") in asked and out["files"][0] == "2025q2"
+    assert store.get_meta(conn, "rr_loader") == fees.RR_LOADER
+    assert store.get_meta(conn, "rr_loaded") == "2026-11"
+    assert conn.execute("SELECT COUNT(*) FROM fees WHERE class_id='C1'").fetchone() == (1,)
+
+
+def test_loader_change_logs_once(tmp_path, monkeypatch, conn, caplog):
+    store.set_meta(conn, "rr_loaded", "2026-11")
+    stub(monkeypatch, _old_months_sec(tmp_path))
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    with caplog.at_level("INFO", logger="pipeline.fees"):
+        fees.refresh_monthly(conn)
+        fees.refresh_monthly(conn)
+    lines = [r.getMessage() for r in caplog.records if "loader changed" in r.getMessage()]
+    assert len(lines) == 1 and f"none -> {fees.RR_LOADER}" in lines[0] and "18 months" in lines[0]
+
+
+def test_current_loader_does_not_reread(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loader", fees.RR_LOADER)
+    store.set_meta(conn, "rr_loaded", "2026-11")
+    asked = stub(monkeypatch, {})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    fees.refresh_monthly(conn)
+    assert asked == [_q("2026-12")]
+    assert store.get_meta(conn, "rr_loaded") == "2026-11"
+
+
+def test_reset_survives_a_failed_file(tmp_path, monkeypatch, conn):
+    store.set_meta(conn, "rr_loaded", "2026-11")
+    zips = _old_months_sec(tmp_path)
+    del zips[_q("2025q4")]
+    asked = stub(monkeypatch, zips, extra={_q("2025q4"): net.FetchError(503, "u")})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    out = fees.refresh_monthly(conn)
+    assert out["error"] and "2025q4" in out["error"]
+    assert store.get_meta(conn, "rr_loader") == fees.RR_LOADER
+    assert store.get_meta(conn, "rr_loaded") == "2025-09"
+    zips[_q("2025q4")] = make_zip(tmp_path, "q4", num=[fact("ExpensesOverAssets", .0100)], sub=[sub("A1", filed="2025-12-15")])
+    asked = stub(monkeypatch, zips)                          # the error is gone
+    out = fees.refresh_monthly(conn)
+    assert out["error"] is None
+    assert _q("2025-06") not in asked and _q("2025q2") not in asked and _q("2025q3") not in asked
+    assert asked[0] == _q("2025-10")
+    assert store.get_meta(conn, "rr_loaded") == "2026-11"
+
+
+def test_restart_flag_rereads_even_with_current_loader(tmp_path, monkeypatch, conn, caplog):
+    store.set_meta(conn, "rr_loader", fees.RR_LOADER)
+    store.set_meta(conn, "rr_loaded", "2026-11")
+    asked = stub(monkeypatch, {})
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    with caplog.at_level("INFO", logger="pipeline.fees"):
+        fees.refresh_monthly(conn, restart=True)
+    assert asked[0] == _q("2025-06")
+    assert store.get_meta(conn, "rr_loader") == fees.RR_LOADER
+    assert any("restart" in r.getMessage() for r in caplog.records)
+
+
+def test_delete_meta_removes_the_row(conn):
+    store.set_meta(conn, "k", "v")
+    store.delete_meta(conn, "k")
+    assert store.get_meta(conn, "k") is None
+    store.delete_meta(conn, "k")                              # absent: no error

@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RR_BASE = "https://www.sec.gov/files/dera/data/mutual-fund-prospectus-risk/return-summary-data-sets/"
 ARCHIVE = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc}/"
 FIRST_RUN_MONTHS = 18
+RR_LOADER = "2"      # bump whenever a change to how the data sets are read means the stored months must be read again
 DAILY_CAP = 200
 DAILY_FORMS = ("485BPOS", "497")
 PRECISION_FLOOR = 0.001
@@ -450,13 +451,23 @@ def _load_rr_file(conn, name: str, month: str, out: dict) -> bool:
     return True
 
 
-def refresh_monthly(conn) -> dict:
+def refresh_monthly(conn, *, restart: bool = False) -> dict:
     """Load every data-set month newer than meta `rr_loaded`, oldest first, then apply the overrides' fees last.
 
     Each month comes from its own monthly file or, when that is gone, from the quarter or year file that holds it
     (see _rr_files). Each file is fetched at most once a run; a month covered by a file already loaded this run counts
-    as loaded. Rows a later file repeats are rewritten under the usual rule (filed >= stored)."""
+    as loaded. Rows a later file repeats are rewritten under the usual rule (filed >= stored).
+
+    When meta `rr_loader` is not RR_LOADER, or `restart` is set, the months already stored are read again: `rr_loaded`
+    is cleared (and `rr_loader` set) so the loop starts FIRST_RUN_MONTHS back and keeps its usual progress rules."""
     today = _today()
+    seen = store.get_meta(conn, "rr_loader")
+    if restart or seen != RR_LOADER:
+        why = "restart requested" if restart else f"loader changed ({seen or 'none'} -> {RR_LOADER})"
+        with store.transaction(conn):
+            store.delete_meta(conn, "rr_loaded")
+            store.set_meta(conn, "rr_loader", RR_LOADER)
+        log.info("fee data sets: %s; reading the last %d months again", why, FIRST_RUN_MONTHS)
     last = store.get_meta(conn, "rr_loaded")
     month = _month_after(last) if last else _months_back(today, FIRST_RUN_MONTHS)
     this = f"{today.year:04d}-{today.month:02d}"

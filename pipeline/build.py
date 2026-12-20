@@ -189,7 +189,7 @@ def step_publish(run: Run) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="pipeline.build")
-    ap.add_argument("--cold", action="store_true", help="load the latest quarterly bulk set even if none is due")
+    ap.add_argument("--cold", action="store_true", help="load the latest quarterly bulk set even if none is due, and read the fee data sets again from 18 months back")
     ap.add_argument("--only", choices=STEPS, help="run just this step")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -215,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         if "fees" in wanted:       # the form index is posted the evening of its day, so the daily part asks for yesterday's
             print("step fees", flush=True)
             with timed("fees"):
-                run.guard("fees", fees.refresh_monthly, conn)
+                run.guard("fees", fees.refresh_monthly, conn, restart=args.cold)
                 run.guard("fees", fees.refresh_daily, conn, today - timedelta(days=1))
         step("identify", step_identify, run)
         if "classify" in wanted:

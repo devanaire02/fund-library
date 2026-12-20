@@ -280,3 +280,12 @@ def test_publish_logs_funds_built_and_seconds(built_db, tmp_path, caplog):
         m = publish.write_site(built_db, tmp_path, sources={})
     line = next(r.getMessage() for r in caplog.records if r.name == "pipeline.publish" and "funds built" in r.getMessage())
     assert str(m["counts"]["funds"]) in line and " s" in line
+
+
+@pytest.mark.parametrize("argv,restart", [(["--only", "fees"], False), (["--only", "fees", "--cold"], True)])
+def test_cold_restarts_the_fee_data_sets(monkeypatch, workdir, argv, restart):
+    stub_network_steps(monkeypatch)
+    seen = []
+    monkeypatch.setattr(fees, "refresh_monthly", lambda conn, **kw: seen.append(kw) or {})
+    assert build.main(argv) == 0
+    assert seen == [{"restart": restart}]
