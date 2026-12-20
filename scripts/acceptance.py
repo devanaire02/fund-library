@@ -23,6 +23,7 @@ USER_AGENT = "fund-library-acceptance"
 FEE_TOL = 0.00005
 COUNT_TOL = 0.15
 STYLE_MIN = 0.80
+SECTOR_NC_MAX = 0.02       # an index fund's stock with no sector: at most this share
 OPTIONAL_NOTE = "MISSING (see docs/acceptance.md)"
 
 # ticker -> what to check. net/gross/fl are fees.json fields (g, n, fl) for the ticker's class; count is the number of
@@ -39,9 +40,16 @@ SPEC: dict[str, dict] = {
     "FXAIX": {"net": 0.00015},
     "VTSAX": {"net": 0.0004, "same_as": "VTI"},
     "VFIFX": {"fof": 4, "via_name": "AAPL"},
-    "SPY": {"count": 504, "net": 0.000945},
+    "SPY": {"count": 504, "net": 0.000945, "sector_nc": SECTOR_NC_MAX},
+    "IVV": {"sector_nc": SECTOR_NC_MAX},
     "OPOCX": {"optional": True},
 }
+# One company, one key: a company in the first fund's h/ file (under any of the tickers given) carries the same key in the
+# second fund's file, where the ticker named is held. (reference ticker, its tickers, other ticker, the ticker it holds)
+SAME_KEY = [
+    ("VTSAX", ("AMZN",), "IVV", "AMZN"),
+    ("VTSAX", ("GOOGL", "GOOG"), "IVV", "GOOG"),     # Alphabet's two classes: GOOG merges into Alphabet's row
+]
 FEE_FIELDS = (("gross", "g"), ("net", "n"), ("fl", "fl"))
 
 
@@ -145,7 +153,7 @@ def check_ticker(rep: Report, site: Site, tickers: dict, fees: dict, t: str, wan
         same = other is not None and other == entry.get("s")
         rep.add("OK" if same else "FAIL", t, f"same h/ file as {want['same_as']}",
                 f"{entry.get('s')} vs {other}")
-    if not any(k in want for k in ("count", "partial", "fof")):
+    if not any(k in want for k in ("count", "partial", "fof", "sector_nc")):
         return
     try:
         series = entry["s"]
@@ -158,6 +166,8 @@ def check_ticker(rep: Report, site: Site, tickers: dict, fees: dict, t: str, wan
     if "partial" in want:
         got = doc.get("partial")
         rep.add("OK" if got is want["partial"] else "FAIL", t, f"partial {want['partial']}", f"partial {got}")
+    if "sector_nc" in want:
+        check_sector(rep, t, want["sector_nc"], doc)
     if "fof" in want:
         n = len(doc.get("fof") or [])
         rep.add("OK" if n == want["fof"] else "FAIL", t, f"fof lists {want['fof']} funds", f"{n} funds")
@@ -165,6 +175,51 @@ def check_ticker(rep: Report, site: Site, tickers: dict, fees: dict, t: str, wan
         hit = [p for p in doc.get("pos") or [] if p.get("t") == name and p.get("via")]
         rep.add("OK" if hit else "FAIL", t, "Apple appears with via set",
                 f"via {hit[0]['via']}" if hit else "Apple absent or without via")
+
+
+def check_sector(rep: Report, who: str, most: float, doc: dict) -> None:
+    exp = f"sector not classified <= {most * 100:.0f}%"
+    nc = ((doc.get("x") or {}).get("sector") or {}).get("not_classified")
+    if not _num(nc):
+        rep.add("FAIL", who, exp, "missing (x.sector.not_classified absent)")
+    else:
+        rep.add("OK" if nc <= most + 1e-12 else "FAIL", who, exp, f"{nc * 100:.1f}%")
+
+
+def _h(site: Site, tickers: dict, t: str) -> dict:
+    entry = tickers.get(t)
+    if not entry or not entry.get("s"):
+        raise FetchError(f"{t} not in tickers.json")
+    return site.json("h/" + entry["s"].replace(":", "_") + ".json")
+
+
+def check_same_key(rep: Report, site: Site, tickers: dict, ref: str, names: tuple, other: str, name: str) -> None:
+    """The company `ref` holds as one of `names` is held in `other` under the same key: a row for `name` carries it, or
+    (when the company's classes merged into one row shown under another ticker) a row with that key is there. Keys
+    themselves are not printed."""
+    exp = f"{name} same company key as {ref}"
+    try:
+        ref_doc, doc = _h(site, tickers, ref), _h(site, tickers, other)
+    except FetchError as e:
+        rep.add("FAIL", other, exp, f"h/ file missing ({e})")
+        return
+    keys = {p.get("k") for p in own_positions(ref_doc) if p.get("t") in names}
+    if len(keys) != 1:
+        rep.add("FAIL", other, exp, f"missing in {ref}" if not keys else f"split across {len(keys)} keys in {ref}")
+        return
+    key = keys.pop()
+    rows = own_positions(doc)
+    if any(p.get("k") == f"T:{name}" for p in rows):
+        rep.add("FAIL", other, exp, f"{name} unmatched (keyed by its ticker alone)")
+        return
+    named = [p for p in rows if p.get("t") == name]
+    if named:
+        bad = [p for p in named if p.get("k") != key]
+        rep.add("FAIL" if bad else "OK", other, exp, "under another key" if bad else f"same key, shown as {name}")
+        return
+    merged = [p for p in rows if p.get("k") == key]
+    rep.add("OK" if merged else "FAIL", other, exp,
+            f"same key, shown as {merged[0].get('t')}" if merged else f"{name} absent")
 
 
 def style_share(doc: dict) -> float | None:
@@ -259,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     for t, want in SPEC.items():
         check_ticker(rep, site, tickers, fees, t, want)
+    for ref, names, other, name in SAME_KEY:
+        check_same_key(rep, site, tickers, ref, names, other, name)
     check_style(rep, site, tickers, waiting)
     report_sizes(rep, site)
     print(f"\n{len(rep.rows)} rows, {rep.failed} FAIL")

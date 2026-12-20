@@ -21,6 +21,11 @@ def _pos(n, tag="P", with_ss=True):
     return out
 
 
+SECTOR = {"technology": 0.99, "not_classified": 0.01}
+AMZN = {"k": "ZXTILKJKG63JELOEG630", "n": "Amazon.com Inc", "t": "AMZN", "a": "stock", "p": 0.03}
+GOOGL = {"k": "5493006MHB84DD0ZWV18", "n": "Alphabet Inc", "t": "GOOGL", "a": "stock", "p": 0.04}
+
+
 def make_site(root: Path, mutate=None) -> Path:
     """A site where every row of the acceptance list passes."""
     manifest = {"schema": 1, "version": "2026-12-20.1", "built": "2026-12-20T09:58:12Z",
@@ -33,7 +38,8 @@ def make_site(root: Path, mutate=None) -> Path:
     vti_series = "S000002848"
     tickers["VTI"] = {"s": vti_series, "c": "C000007800", "k": "etf", "n": "Fund VTI"}
     docs[vti_series] = {"s": vti_series, "src": "sec_nport", "partial": False, "fof": [], "pos": _pos(30, tag="V"),
-                        "x": {"ss": {"LG": 1.0, "not_classified": 0.0}}, "alt": None}
+                        "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
+    docs[vti_series]["pos"] += [dict(AMZN), dict(GOOGL)]
     for i, (t, want) in enumerate(acc.SPEC.items()):
         series = vti_series if want.get("same_as") else f"S9{i:08d}"
         tickers[t] = {"s": series, "c": f"C9{i:08d}", "k": "etf", "n": f"Fund {t}"}
@@ -44,7 +50,9 @@ def make_site(root: Path, mutate=None) -> Path:
             n = want.get("count") or 20
             pos = _pos(n, tag=f"T{i}")
             doc = {"s": series, "src": "sec_nport", "partial": bool(want.get("partial")), "fof": [], "pos": pos,
-                   "x": {"ss": {"LG": 1.0, "not_classified": 0.0}}, "alt": None}
+                   "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
+            if t == "IVV":                     # Alphabet's two share classes merge into one row, shown as GOOGL
+                doc["pos"] += [dict(AMZN), dict(GOOGL)]
             if want.get("fof"):
                 doc["fof"] = [{"s": f"S8{j:08d}", "w": 0.25} for j in range(want["fof"])]
                 doc["pos"].append({"k": "X:AAPL", "n": "Apple Inc", "t": "AAPL", "a": "stock", "p": 0.02, "via": "S800000000"})
@@ -266,3 +274,95 @@ def test_missing_site_file_fails_cleanly(tmp_path, capsys):
     code = acc.main(["--base", str(tmp_path / "nothing")])
     out = capsys.readouterr().out
     assert code == 1 and "FAIL" in out
+
+
+# ---- sector coverage and one key per company (live fix 4) ----------------------------------
+
+def _doc(s, ticker):
+    return s["docs"][s["tickers"][ticker]["s"]]
+
+
+def fails(out, *words):
+    return [l for l in out.splitlines() if l.startswith("FAIL") and all(w in l for w in words)]
+
+
+def test_spec_checks_sector_coverage_and_same_keys():
+    assert acc.SPEC["IVV"]["sector_nc"] == 0.02 and acc.SPEC["SPY"]["sector_nc"] == 0.02
+    assert ("VTSAX", ("AMZN",), "IVV", "AMZN") in acc.SAME_KEY
+    assert ("VTSAX", ("GOOGL", "GOOG"), "IVV", "GOOG") in acc.SAME_KEY
+
+
+def test_sector_coverage_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    for t in ("IVV", "SPY"):
+        assert any(l.startswith("OK") and t in l and "not classified" in l and "1.0%" in l for l in out.splitlines()), out
+
+
+@pytest.mark.parametrize("ticker", ["IVV", "SPY"])
+def test_sector_not_classified_above_two_percent_fails(tmp_path, capsys, ticker):
+    make_site(tmp_path, lambda s: _doc(s, ticker)["x"].update(sector={"technology": 0.9, "not_classified": 0.1}))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, ticker, "not classified", "10.0%")
+
+
+def test_sector_not_classified_missing_is_a_fail_not_zero(tmp_path, capsys):
+    make_site(tmp_path, lambda s: _doc(s, "IVV")["x"].pop("sector"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "not classified", "missing")
+
+
+def test_same_key_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    rows = [l for l in out.splitlines() if l.startswith("OK") and "IVV" in l and "same company key as VTSAX" in l]
+    assert len(rows) == 2, out
+
+
+def test_a_company_under_another_key_fails(tmp_path, capsys):
+    def m(s):
+        for p in _doc(s, "IVV")["pos"]:
+            if p.get("t") == "AMZN":
+                p["k"] = "N:AMAZON COM"
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "AMZN", "another key")
+
+
+def test_an_unmatched_ticker_line_fails(tmp_path, capsys):
+    def m(s):
+        _doc(s, "IVV")["pos"].append({"n": "GOOG", "t": "GOOG", "k": "T:GOOG", "a": "stock", "p": 0.02})
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "unmatched")
+
+
+def test_goog_must_land_on_alphabets_key(tmp_path, capsys):
+    def m(s):
+        doc = _doc(s, "IVV")
+        doc["pos"] = [p for p in doc["pos"] if p.get("t") != "GOOGL"]
+        doc["pos"].append({"k": "N:ALPHABET", "n": "Alphabet Inc", "t": "GOOG", "a": "stock", "p": 0.02})
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "another key")
+
+    other = tmp_path / "b"
+    other.mkdir()
+    make_site(other, lambda s: _doc(s, "IVV").update(pos=[p for p in _doc(s, "IVV")["pos"] if p.get("t") != "GOOGL"]))
+    code, out = run(other, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "absent")
+
+
+def test_a_reference_company_missing_or_split_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: _doc(s, "VTI").update(pos=[p for p in _doc(s, "VTI")["pos"] if p.get("t") != "AMZN"]))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "AMZN", "missing in VTSAX")
+
+    other = tmp_path / "b"
+    other.mkdir()
+    make_site(other, lambda s: _doc(s, "VTI")["pos"].append({"k": "N:ALPHABET", "n": "Alphabet Inc Class C", "t": "GOOG",
+                                                               "a": "stock", "p": 0.01}))
+    code, out = run(other, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "2 keys in VTSAX")
