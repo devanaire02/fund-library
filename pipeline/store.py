@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS idmap(id TEXT PRIMARY KEY, figi TEXT, ticker TEXT, na
 CREATE TABLE IF NOT EXISTS securities(key TEXT PRIMARY KEY, name TEXT, ticker TEXT, figi TEXT, lei TEXT, cik TEXT, sic TEXT, sector TEXT,
   country TEXT, region TEXT, size TEXT, style TEXT, wikidata_checked TEXT);
 -- every ticker a held company's stock positions map to (OpenFIGI), the country of that market (NULL: not known) and how
--- many positions carry it; internal, never published; rebuilt by classify.build_securities
+-- many registrants hold it; internal, never published; rebuilt by classify.build_securities
 CREATE TABLE IF NOT EXISTS listings(key TEXT, ticker TEXT, country TEXT, n INTEGER);
 CREATE TABLE IF NOT EXISTS fresh(series_key TEXT PRIMARY KEY, asof TEXT, url TEXT, n INTEGER, payload TEXT, checked TEXT, accepted INTEGER, reason TEXT);
 CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);

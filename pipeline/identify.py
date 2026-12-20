@@ -12,6 +12,7 @@ import os
 import re
 import time
 import unicodedata
+from typing import NamedTuple
 
 from pipeline import net, store
 
@@ -76,15 +77,30 @@ def issuer_key(pos: dict, idrow: dict | None) -> str:
     raise ValueError("position has nothing to key an issuer on")
 
 
-# A security's issuer, or a ticker's company, is the one that holds at least two thirds of the positions claiming it:
+# A security's issuer, or a ticker's company, is the one that holds at least two thirds of the registrants claiming it:
 # a filer's stray LEI or one odd listing must not split a company, but a real split (3 to 2) stays unresolved.
 MAJORITY = 2 / 3
+# A position's own valid LEI gives way only when at least this many registrants name the majority LEI: one or two
+# filers agreeing is too little to overrule what another filer stated about its own holding.
+MIN_OVERRIDE = 3
+
+# Votes are counted in registrants, not position rows: a fund family files many series under one CIK and repeats one
+# data vendor's error in each, and a fund can list one holding in several lot rows. A position's registrant is the CIK
+# of its fund's latest filing (leading zeros dropped, so the bulk file and a filing agree), else the series itself.
+REGISTRANT_JOIN = ("LEFT JOIN funds reg_f ON reg_f.series_key = p.series_key "
+                   "LEFT JOIN filings reg_g ON reg_g.accession = reg_f.accession")
+REGISTRANT = "COALESCE('C' || NULLIF(ltrim(TRIM(reg_g.cik), '0'), ''), 'S' || p.series_key)"
+
+
+class Majority(NamedTuple):
+    lei: str
+    registrants: int        # how many registrants name it
 
 
 def majority(counts) -> str | None:
-    """The claim with the most positions, if it holds at least MAJORITY of them all; else None.
+    """The claim with the most votes, if it holds at least MAJORITY of them all; else None.
 
-    `counts` maps a claim to its number of positions. Ties for the top go to the smallest claim, so a rerun agrees."""
+    `counts` maps a claim to its number of votes. Ties for the top go to the smallest claim, so a rerun agrees."""
     total = sum(counts.values())
     if total <= 0:
         return None
@@ -92,33 +108,35 @@ def majority(counts) -> str | None:
     return top if counts[top] / total >= MAJORITY - 1e-12 else None
 
 
-def figi_leis(conn) -> dict[str, str]:
-    """{FIGI: LEI} for every security whose positions name one issuer LEI by a MAJORITY of their claims."""
+def figi_leis(conn) -> dict[str, Majority]:
+    """{FIGI: (LEI, registrants)} for every security whose registrants name one issuer LEI by a MAJORITY of them."""
     claims: dict[str, dict[str, int]] = {}
     for figi, lei, n in conn.execute(
-            """SELECT m.figi, p.lei, COUNT(*) FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip)
-               WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL GROUP BY m.figi, p.lei"""):
-        lei = lei.strip().upper()
+            f"""SELECT m.figi, UPPER(TRIM(p.lei)), COUNT(DISTINCT {REGISTRANT})
+                FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) {REGISTRANT_JOIN}
+                WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL GROUP BY m.figi, UPPER(TRIM(p.lei))"""):
         if LEI_RE.match(lei):
-            c = claims.setdefault(figi, {})
-            c[lei] = c.get(lei, 0) + n
+            claims.setdefault(figi, {})[lei] = n
     out = {}
     for figi, c in claims.items():
         lei = majority(c)
         if lei:
-            out[figi] = lei
+            out[figi] = Majority(lei, c[lei])
     return out
 
 
-def position_key(pos: dict, idrow: dict | None, figi_lei: dict[str, str]) -> str:
+def position_key(pos: dict, idrow: dict | None, figi_lei: dict[str, Majority]) -> str:
     """`issuer_key`, after giving a position its security's MAJORITY issuer LEI (see `figi_leis`).
 
-    A position with no valid LEI of its own, or one that disagrees with that majority, takes the majority LEI; with no
-    majority the position keeps what it filed. The rollup and the securities table both key positions here."""
+    A position with no valid LEI of its own takes the majority LEI. One whose own valid LEI disagrees takes it only when
+    at least MIN_OVERRIDE registrants name it. With no majority the position keeps what it filed. The rollup, the
+    securities table and the size-and-style grid all key positions here."""
     figi = (idrow or {}).get("figi")
-    lei = figi_lei.get(figi) if figi else None
-    if lei and (pos.get("lei") or "").strip().upper() != lei:
-        pos = {**pos, "lei": lei}
+    maj = figi_lei.get(figi) if figi else None
+    if maj:
+        own = (pos.get("lei") or "").strip().upper()
+        if not LEI_RE.match(own) or (own != maj.lei and maj.registrants >= MIN_OVERRIDE):
+            pos = {**pos, "lei": maj.lei}
     return issuer_key(pos, idrow)
 
 

@@ -578,27 +578,51 @@ def test_caches_do_not_change_any_document(db, monkeypatch):
     assert shared["TD2040"]["fof"] and any(p.get("via") == "IDX2" for p in shared["TD2050"]["pos"])
 
 
-# ---- one company, one key: a FIGI's issuer by majority (live fix 4) -------------------------
+# ---- one company, one key: a FIGI's issuer by majority of registrants (live fix 4) ----------
 
-CVX_LEI = "UXIATLMHWOTM2FM48A45"        # the issuer most filers name
-STRAY_LEI = "549300STRAYLEI000099"      # one filer's stray LEI for the same security
+CVX_LEI = "UXIATLMHWOTM2FM48A45"        # the issuer most registrants name
+STRAY_LEI = "549300STRAYLEI000099"      # a stray LEI for the same security
+CVX_FIGI = "BBG000K4ND22"
 
 
-def _cvx(db, majority, minority, no_lei=1):
-    """`majority` funds name CVX_LEI, `minority` name STRAY_LEI and `no_lei` name none, all for one FIGI."""
-    funds, i = [], 0
-    for lei, count in ((CVX_LEI, majority), (STRAY_LEI, minority), (None, no_lei)):
-        for _ in range(count):
-            i += 1
-            isin = f"US1667641{i:02d}5"
-            add_idmap(db, isin, figi="BBG000K4ND22", ticker="CVX", name="CHEVRON CORP")
-            add_position(db, f"F{i}", name="Chevron Corp", lei=lei, isin=isin, country="US", pct=0.01)
-            funds.append((f"F{i}", lei))
-    return funds
+def filer(db, series, cik):
+    """A fund series whose latest filing came from registrant `cik` (None: no CIK on record)."""
+    add_fund(db, series)
+    if cik is not None:
+        db.execute("INSERT OR REPLACE INTO filings(accession, series_key, cik, report_date, filed, form) VALUES (?,?,?,?,?,?)",
+                   ("acc-" + series, series, cik, "2026-09-30", "2026-11-24", "NPORT-P"))
+
+
+_isin = [0]
+
+
+def hold_cvx(db, series, lei, rows=1):
+    """`series` holds Chevron (one FIGI, a different ISIN per holding) under `lei`, in `rows` lot rows."""
+    for _ in range(rows):
+        _isin[0] += 1
+        isin = f"US16676{_isin[0]:04d}5"
+        add_idmap(db, isin, figi=CVX_FIGI, ticker="CVX", name="CHEVRON CORP")
+        add_position(db, series, name="Chevron Corp", lei=lei, isin=isin, country="US", pct=0.01)
+
+
+def registrants(db, lei, how_many, first_cik, series_each=1, tag=None):
+    """`how_many` registrants (CIKs from `first_cik`), each filing `series_each` series that name `lei`. Returns the series."""
+    out = []
+    for r in range(how_many):
+        for s in range(series_each):
+            series = f"{tag or lei[:4]}_{first_cik + r}_{s}"
+            filer(db, series, str(first_cik + r))
+            hold_cvx(db, series, lei)
+            out.append(series)
+    return out
+
+
+def key_of(db, series):
+    return build_fund(db, series)["pos"][0]["k"]
 
 
 def test_majority_needs_two_thirds_of_the_claims():
-    assert identify.MAJORITY == 2 / 3
+    assert identify.MAJORITY == 2 / 3 and identify.MIN_OVERRIDE == 3
     assert identify.majority({"A": 5, "B": 1}) == "A"
     assert identify.majority({"A": 2, "B": 1}) == "A" and identify.majority({"A": 4, "B": 2}) == "A"   # two thirds exactly
     assert identify.majority({"A": 3, "B": 2}) is None
@@ -607,23 +631,56 @@ def test_majority_needs_two_thirds_of_the_claims():
     assert identify.majority({}) is None and identify.majority({"A": 0}) is None
 
 
-def test_a_figi_five_to_one_maps_every_position_to_the_majority_lei(db):
-    funds = _cvx(db, majority=5, minority=1)
-    assert rollup._Ctx(db).figi_lei == {"BBG000K4ND22": CVX_LEI}
-    for series, lei in funds:
-        assert [p["k"] for p in build_fund(db, series)["pos"]] == [CVX_LEI], (series, lei)   # the stray LEI and no LEI too
+def test_one_family_repeating_a_wrong_lei_does_not_outvote_twelve_registrants(db):
+    family = registrants(db, STRAY_LEI, 1, 1, series_each=40)              # one registrant, 40 series, one vendor's error
+    for s in family[::2]:                                                   # its CIK as the bulk file and a filing write it
+        db.execute("UPDATE filings SET cik = '0000000001' WHERE series_key = ?", (s,))
+    right = registrants(db, CVX_LEI, 12, 100)
+    filer(db, "NOLEI", "999")
+    hold_cvx(db, "NOLEI", None)
+    assert rollup._Ctx(db).figi_lei == {CVX_FIGI: (CVX_LEI, 12)}
+    assert key_of(db, right[0]) == CVX_LEI                                  # the right key stays
+    assert key_of(db, family[0]) == key_of(db, family[1]) == CVX_LEI        # 12 registrants overrule the family's LEI
+    assert key_of(db, "NOLEI") == CVX_LEI
 
 
-def test_a_figi_split_three_to_two_stays_unmapped(db):
-    funds = _cvx(db, majority=3, minority=2)
+def test_five_registrants_to_one_still_remaps(db):
+    right = registrants(db, CVX_LEI, 5, 100, series_each=2)
+    stray = registrants(db, STRAY_LEI, 1, 200)
+    filer(db, "NOLEI", "999")
+    hold_cvx(db, "NOLEI", None)
+    assert rollup._Ctx(db).figi_lei == {CVX_FIGI: (CVX_LEI, 5)}
+    assert {key_of(db, s) for s in right + stray + ["NOLEI"]} == {CVX_LEI}
+
+
+def test_registrants_split_three_to_two_stay_unmapped(db):
+    right = registrants(db, CVX_LEI, 3, 100, series_each=5)
+    stray = registrants(db, STRAY_LEI, 2, 200)
+    filer(db, "NOLEI", "999")
+    hold_cvx(db, "NOLEI", None)
     assert rollup._Ctx(db).figi_lei == {}
-    keys = {lei: build_fund(db, series)["pos"][0]["k"] for series, lei in funds}
-    assert keys == {CVX_LEI: CVX_LEI, STRAY_LEI: STRAY_LEI, None: "N:CHEVRON"}                  # as before the fix
+    assert (key_of(db, right[0]), key_of(db, stray[0]), key_of(db, "NOLEI")) == (CVX_LEI, STRAY_LEI, "N:CHEVRON")
 
 
-def test_a_figi_two_to_one_is_a_majority(db):
-    funds = _cvx(db, majority=2, minority=1)
-    assert {build_fund(db, s)["pos"][0]["k"] for s, _ in funds} == {CVX_LEI}
+def test_a_filed_lei_is_overridden_only_when_three_registrants_name_the_majority(db):
+    right = registrants(db, CVX_LEI, 2, 100)                               # 2 of 3 registrants: a majority, but only two
+    stray = registrants(db, STRAY_LEI, 1, 200)
+    filer(db, "NOLEI", "999")
+    hold_cvx(db, "NOLEI", None)
+    assert rollup._Ctx(db).figi_lei == {CVX_FIGI: (CVX_LEI, 2)}
+    assert key_of(db, stray[0]) == STRAY_LEI                                # its own valid LEI stands
+    assert key_of(db, "NOLEI") == CVX_LEI                                   # a position with no LEI takes the majority
+    assert key_of(db, right[0]) == CVX_LEI
+
+
+def test_series_without_a_cik_count_alone_and_lot_rows_count_once(db):
+    for s in ("A1", "A2", "A3"):
+        filer(db, s, None)                                                 # no CIK on record: each series is its own
+        hold_cvx(db, s, CVX_LEI)
+    filer(db, "LOTS", "300")
+    hold_cvx(db, "LOTS", STRAY_LEI, rows=6)                                 # six lot rows of one holding in one fund
+    assert rollup._Ctx(db).figi_lei == {CVX_FIGI: (CVX_LEI, 3)}
+    assert {p["k"] for p in build_fund(db, "LOTS")["pos"]} == {CVX_LEI}
 
 
 def test_a_position_with_an_lei_whose_figi_has_no_majority_keeps_it(db):

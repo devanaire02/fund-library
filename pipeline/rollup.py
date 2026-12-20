@@ -77,7 +77,7 @@ class Tickers:
     """Every ticker a held company trades under, from `listings` (with how many positions carry each listing), and
     `securities.ticker` for a company with no listing row. Read once per context.
 
-    A candidate is (securities key, lei or None, n): n is the positions behind it, 0 when it came from securities alone.
+    A candidate is (securities key, lei or None, n): n is the registrants behind it, 0 when it came from securities alone.
     """
 
     def __init__(self, conn):
@@ -154,8 +154,8 @@ class _Ctx:
 
     @property
     def figi_lei(self) -> dict[str, str]:
-        """FIGI -> the LEI most positions holding it name, when that LEI holds two thirds of them (`identify.figi_leis`),
-        so a fund that omits an LEI, or files a stray one, keys like the others."""
+        """FIGI -> (LEI, registrants): the LEI two thirds of the registrants holding it name (`identify.figi_leis`), so a
+        fund that omits an LEI, or files a stray one that enough registrants contradict, keys like the others."""
         if self._figi_lei is None:
             self._figi_lei = identify.figi_leis(self.conn)
         return self._figi_lei

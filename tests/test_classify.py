@@ -565,6 +565,19 @@ def test_listings_are_rebuilt_each_time(monkeypatch, db):
     assert listings(db) == [(GOOG_LEI, "GOOGL", "US", 1)]
 
 
+def test_a_listing_counts_registrants_not_series(monkeypatch, db):
+    for i in range(40):                                                    # one registrant's 40 series
+        db.execute("INSERT INTO funds(series_key, accession) VALUES (?, ?)", (f"FAM{i}", f"acc-FAM{i}"))
+        db.execute("INSERT INTO filings(accession, series_key, cik) VALUES (?, ?, ?)",
+                   (f"acc-FAM{i}", f"FAM{i}", "0000000042" if i % 2 else "42"))
+        add_position(db, series=f"FAM{i}", lei=GOOG_LEI, name="Alphabet Inc Class A", isin="US02079K3059")
+    add_position(db, series="OTHER", lei=GOOG_LEI, name="Alphabet Inc Class A", isin="US02079K3059")  # no CIK: itself
+    add_idmap(db, "US02079K3059", "GOOGL", "ALPHABET INC-CL A", figi="BBG009S39JX6")
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    build_securities(db)
+    assert listings(db) == [(GOOG_LEI, "GOOGL", "US", 2)]
+
+
 def test_exchanges_file():
     data = load_data("exchanges.json")
     exch = data["exchanges"]

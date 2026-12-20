@@ -109,9 +109,10 @@ def _norm(ticker: str | None) -> str:
 
 
 def _choose(cands: list[tuple]) -> str | None:
-    """The company a ticker line means, from (key, lei, positions) candidates.
+    """The company a ticker line means, from (key, lei, registrants) candidates.
 
-    The key with the most positions wins when it holds two thirds of the ticker's positions (`identify.MAJORITY`). Short of
+    The key with the most registrants wins when it holds two thirds of the ticker's registrants (`identify.MAJORITY`;
+    a registrant counts once however many of its series hold the listing). Short of
     that, as before: of several keys, the ones with an LEI; then the one left, if only one is."""
     if not cands:
         return None

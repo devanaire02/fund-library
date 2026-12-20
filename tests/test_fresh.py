@@ -529,6 +529,25 @@ def test_a_home_market_line_resolves_through_its_listing(db, monkeypatch, code, 
     assert [(x["key"], x["country"]) for x in p] == [(FANUC_LEI, line[-2:]), ("T:" + code + ".NO", "NO")]
 
 
+def filed_by(db, series, cik):
+    db.execute("INSERT OR REPLACE INTO funds(series_key, accession) VALUES (?, ?)", (series, "acc-" + series))
+    db.execute("INSERT OR REPLACE INTO filings(accession, series_key, cik) VALUES (?, ?, ?)", ("acc-" + series, series, cik))
+
+
+def test_one_familys_many_series_do_not_swing_a_ticker(db, monkeypatch):
+    figi(db, "US0231351067", "BBG000BVPV84", "AMZN", "AMAZON.COM INC")
+    figi(db, "US0231359999", "BBG000ZZZZ01", "AMZN", "AMAZON COM INC")
+    for i in range(9):                                                     # nine registrants hold Amazon
+        filed_by(db, f"R{i}", str(100 + i))
+        hold(db, f"R{i}", "US0231351067", AMZN_LEI, "Amazon.com Inc")
+    for i in range(40):                                                    # one registrant's 40 series hold the other one
+        filed_by(db, f"FAM{i}", "7")
+        hold(db, f"FAM{i}", "US0231359999", OTHER_LEI, "Amazon.com Inc")
+    securities(db, monkeypatch)
+    assert sorted(db.execute("SELECT key, n FROM listings")) == [(OTHER_LEI, 1), (AMZN_LEI, 9)]
+    assert keys(db, "AMZN") == [AMZN_LEI]
+
+
 def test_refresh_logs_the_lines_left_unmatched(db, monkeypatch, caplog):
     add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI)
     accept_fresh(db, "S_A", {**ti(), "holdings": {"AAPL": 6.0, "ZZZZ": 1.5, "9999.TW": 0.5}})

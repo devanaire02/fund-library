@@ -126,13 +126,14 @@ def _scan(conn) -> dict[str, dict]:
     security's majority LEI is counted under that LEI here too, not as a row of its own."""
     figi_lei = identify.figi_leis(conn)
     rows = conn.execute(
-        """SELECT p.lei, p.name, p.title, p.isin, p.cusip, p.country, MIN(p.series_key), MIN(p.n), COUNT(*),
-                  m.figi, m.ticker, m.name, m.exch
-           FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip)
-           WHERE p.asset_cat IN ('EC', 'EP')
-           GROUP BY p.lei, p.name, p.title, p.isin, p.cusip, p.country, m.figi, m.ticker, m.name, m.exch""")
+        f"""SELECT p.lei, p.name, p.title, p.isin, p.cusip, p.country, MIN(p.series_key), MIN(p.n), COUNT(*),
+                   m.figi, m.ticker, m.name, m.exch,
+                   CASE WHEN m.ticker IS NOT NULL THEN GROUP_CONCAT(DISTINCT {identify.REGISTRANT}) END
+            FROM positions p LEFT JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) {identify.REGISTRANT_JOIN}
+            WHERE p.asset_cat IN ('EC', 'EP')
+            GROUP BY p.lei, p.name, p.title, p.isin, p.cusip, p.country, m.figi, m.ticker, m.name, m.exch""")
     issuers: dict[str, dict] = {}
-    for lei, name, title, isin, cusip, country, series, n, count, figi, ticker, id_name, exch in rows:
+    for lei, name, title, isin, cusip, country, series, n, count, figi, ticker, id_name, exch, regs in rows:
         if not (lei or name or title or isin or cusip):
             continue                                    # nothing to tell this position from any other
         idrow = {"figi": figi, "ticker": ticker, "name": id_name} if (figi or ticker or id_name) else None
@@ -142,7 +143,7 @@ def _scan(conn) -> dict[str, dict]:
         except ValueError:
             continue
         info = issuers.setdefault(key, {"names": collections.Counter(), "countries": collections.Counter(),
-                                        "isins": set(), "listings": collections.Counter(), "tickers": collections.Counter()})
+                                        "isins": set(), "listings": collections.Counter(), "tickers": {}})
         label = (name or title or "").strip()
         if label:
             info["names"][label] += count
@@ -153,8 +154,8 @@ def _scan(conn) -> dict[str, dict]:
             info["isins"].add(isin)
         if ticker or figi:
             info["listings"][(exch == "US", ticker, figi)] += count
-        if ticker:
-            info["tickers"][(ticker, listing_country(exch))] += count
+        if ticker:                                      # the registrants behind each listing, counted once each
+            info["tickers"].setdefault((ticker, listing_country(exch)), set()).update((regs or "").split(","))
     return issuers
 
 
@@ -173,7 +174,8 @@ def _listing(listings: collections.Counter) -> tuple[str | None, str | None, boo
 
 def build_securities(conn) -> int:
     """Upsert one row per issuer key from stock positions, and rewrite `listings` (every ticker each issuer's positions map
-    to, the country of that market, how many positions carry it). Returns the number of securities rows written."""
+    to, the country of that market, how many registrants hold it: see identify.REGISTRANT). Returns the number of
+    securities rows written."""
     issuers = _scan(conn)
     ciks: dict[str, str] = {}
     if any(_listing(i["listings"])[0] for i in issuers.values()):
@@ -187,7 +189,7 @@ def build_securities(conn) -> int:
         ticker, figi, _ = _listing(info["listings"])
         lei = key if identify.LEI_RE.match(key) else None
         rows.append((key, _top(info["names"]), ticker, figi, lei, ciks.get(ticker.upper()) if ticker else None))
-        listings += [(key, t, country, n) for (t, country), n in info["tickers"].items()]
+        listings += [(key, t, country, len(regs)) for (t, country), regs in info["tickers"].items()]
     with store.transaction(conn):
         conn.execute("DELETE FROM listings")            # rebuilt whole: a listing whose positions are gone goes with them
         conn.executemany("INSERT INTO listings(key, ticker, country, n) VALUES(?,?,?,?)", listings)
