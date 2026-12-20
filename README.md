@@ -50,7 +50,7 @@ with the last good data; the build fails only if publishing fails or the databas
 After publishing, the run summary lists any tickers the lookup service was asked for since the last run, and for each says
 whether the library has it now, TickerInside has it but no SEC filing is in yet, or it needs a hand entry.
 
-Locally: `python -m pipeline.build [--cold] [--only STEP]`, where STEP is one of `tickers, bulk, catch_up, fees,
+Locally: `python -m pipeline.build [--cold] [--only STEP]`, where STEP is one of `bulk, catch_up, tickers, fees,
 identify, classify, style, fresh, yields, publish`.
 
 ## Secrets
@@ -78,6 +78,26 @@ files in `data/` work the same way: each entry names its source and the date it 
 ## Development
 
 `python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt && .venv/bin/python -m pytest`
+
+### Trusts and commodity pools
+
+Grantor trusts and commodity pools hold one asset (or a commodity basket) and have no stocks to look through, so they are hand
+entries with `kind: "trust"` and an `asset` word that a page shows as "counts as <asset>": `gold`, `silver`, `platinum`,
+`palladium`, `bitcoin`, `ether`, `commodities`, `oil`, `natural gas` or `agriculture`, in lowercase. The series key is `X:TICKER`.
+The fee is the sponsor fee from the sponsor's latest 10-K or prospectus (named in `src`); for the futures pools it is the
+prospectus's total annual operating expenses where that table exists, else the management fee (the entry's `note` says which).
+A waiver still running is recorded as `waiver` and `waiver_end`, with `net` after it. Leveraged and inverse products are not tagged.
+
+### Closed-end funds
+
+A registered closed-end fund files N-PORT with no series id, so its holdings are already stored under `C:{cik}` and published as
+`h/C_{cik}.json`. It is not in the SEC's mutual-fund ticker file, though; `tickers.closed_end` finds it in the exchange file by
+CIK, for each CIK whose latest stored N-PORT has no series id (operating companies and BDCs file no N-PORT, so they never match).
+The ticker is written with `k: "cef"`, or `k: "interval"` for a share class of an interval or tender-offer fund (five letters
+ending in X, no exchange). A fund's preferred shares and notes trade under symbols of their own and are left out: of a filer's
+exchange-traded symbols only the shortest is taken, and a symbol with a mark in it (`GAB-PH`) never is. A symbol on two filers
+is skipped. Closed-end fund fees are not collected, so the page shows no fee data for them. The tickers step runs after the
+holdings steps because it reads the stored filings; a fund therefore gets its ticker the run after its first N-PORT is loaded.
 
 Source check: `python -m pipeline.probe` (also the `probe` workflow).
 

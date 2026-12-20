@@ -74,7 +74,7 @@ def test_runs_the_steps_in_order(monkeypatch, workdir):
     monkeypatch.setenv("TIINGO_API_KEY", "k")
     calls = stub_network_steps(monkeypatch)
     assert build.main([]) == 0
-    assert calls == ["tickers.refresh", "holdings.bulk_due", "holdings.catch_up", "fees.refresh_monthly", "fees.refresh_daily",
+    assert calls == ["holdings.bulk_due", "holdings.catch_up", "tickers.refresh", "fees.refresh_monthly", "fees.refresh_daily",
                      "identify.run", "classify.build_securities", "classify.sic_refresh", "classify.gleif_refresh",
                      "classify.wikidata_refresh", "classify.assign", "style.refresh", "fresh.refresh", "taxdata.yields_refresh"]
 

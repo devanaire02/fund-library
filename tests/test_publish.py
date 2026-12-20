@@ -311,3 +311,21 @@ def test_a_stock_whose_key_is_an_identifier_is_left_out(built_db, tmp_path):
     write_site(built_db, tmp_path, sources={})
     s = json.loads((tmp_path / "stocks.json").read_text())
     assert "UNK" not in s and cusip not in (tmp_path / "stocks.json").read_text()
+
+
+def test_a_closed_end_fund_publishes_its_holdings_under_its_filer_key(built_db, tmp_path):
+    from pipeline import store, tickers
+    fund = {"series_key": "C:1510599", "name": "PIMCO Dynamic Income Fund", "net_assets": 1e9, "report_date": "2026-09-30",
+            "filed": "2026-11-25", "form": "NPORT-P", "accession": "0001-26-000001", "url": "https://www.sec.gov/Archives/edgar/data/1510599/"}
+    pos = [{"n": i, "name": f"Bond {i}", "pct": 0.1, "value_usd": 1e8, "asset_cat": "DBT", "issuer_cat": "CORP", "country": "US"} for i in (1, 2, 3)]
+    assert store.replace_fund(built_db, fund, pos)
+    row = tickers.closed_end({"fields": ["cik", "name", "ticker", "exchange"], "data": [[1510599, "PIMCO Dynamic Income Fund", "PDI", "NYSE"]]},
+                             tickers.nport_filers(built_db), {})["PDI"]
+    built_db.execute("INSERT INTO tickers(ticker, series_key, class_id, cik, kind, name, asset, src) VALUES (?,?,?,?,?,?,?,?)",
+                     ("PDI", row["series_key"], row["class_id"], row["cik"], row["kind"], row["name"], row["asset"], row["src"]))
+    publish.write_site(built_db, tmp_path / "site", {})
+    tk = json.loads((tmp_path / "site/tickers.json").read_text())
+    assert tk["PDI"] == {"s": "C:1510599", "c": "X:PDI", "k": "cef", "n": "PIMCO Dynamic Income Fund"}
+    doc = json.loads((tmp_path / "site" / publish.file_name("C:1510599")).read_text())
+    assert publish.file_name("C:1510599") == "h/C_1510599.json" and doc["pos"]
+    assert "PDI" not in json.loads((tmp_path / "site/fees.json").read_text()) and "X:PDI" not in json.loads((tmp_path / "site/fees.json").read_text())

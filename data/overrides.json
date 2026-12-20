@@ -162,6 +162,491 @@
    "checked": "2026-12-19",
    "class_id": "C000271435",
    "note": "Reclassified from a unit investment trust to an open-end fund on 2025-12-19; N-PORT now carries a series id. Ids read from NPORT-P 0001067839-26-000035."
+  },
+  "GBTC": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:GBTC",
+   "cik": "1588489",
+   "name": "Grayscale Bitcoin Trust ETF",
+   "fees": {
+    "gross": 0.015,
+    "net": 0.015
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1588489/000119312526071956/gbtc-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "BITB": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:BITB",
+   "cik": "1763415",
+   "name": "Bitwise Bitcoin ETF",
+   "fees": {
+    "gross": 0.002,
+    "net": 0.002
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1763415/000119312526085335/bitb-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "ARKB": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:ARKB",
+   "cik": "1869699",
+   "name": "21Shares Bitcoin ETF",
+   "fees": {
+    "gross": 0.0021,
+    "net": 0.0021
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1869699/000121390026129389/ea0315225-424b3_21shares.htm",
+   "checked": "2026-12-20",
+   "note": "Trades as ARKB and as TBIT; one trust."
+  },
+  "TBIT": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:TBIT",
+   "cik": "1869699",
+   "name": "21Shares Bitcoin ETF",
+   "fees": {
+    "gross": 0.0021,
+    "net": 0.0021
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1869699/000121390026129389/ea0315225-424b3_21shares.htm",
+   "checked": "2026-12-20",
+   "note": "Trades as ARKB and as TBIT; one trust."
+  },
+  "HODL": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:HODL",
+   "cik": "1838028",
+   "name": "VanEck Bitcoin ETF",
+   "fees": {
+    "gross": 0.002,
+    "net": 0.002
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1838028/000093041326000746/c115591_10k-ixbrl.htm",
+   "checked": "2026-12-20",
+   "note": "A waiver of the first $2.5 billion of assets ended 2026-07-31."
+  },
+  "BTCO": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:BTCO",
+   "cik": "1855781",
+   "name": "Invesco Galaxy Bitcoin ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1855781/000119312526083572/btco-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "EZBC": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:EZBC",
+   "cik": "1992870",
+   "name": "Franklin Templeton Digital Holdings Trust",
+   "fees": {
+    "gross": 0.0019,
+    "net": 0.0019
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1992870/000114036126026744/ef20070486_10k.htm",
+   "checked": "2026-12-20"
+  },
+  "BRRR": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:BRRR",
+   "cik": "1841175",
+   "name": "CoinShares Bitcoin ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1841175/000199937126005527/brrr_10k-123125.htm",
+   "checked": "2026-12-20"
+  },
+  "BTCW": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:BTCW",
+   "cik": "1850391",
+   "name": "WisdomTree Bitcoin Fund",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1850391/000121465926003899/wtb32026010k.htm",
+   "checked": "2026-12-20"
+  },
+  "BTC": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:BTC",
+   "cik": "2015034",
+   "name": "Grayscale Bitcoin Mini Trust ETF",
+   "fees": {
+    "gross": 0.0015,
+    "net": 0.0015
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2015034/000119312526071952/btc-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "MSBT": {
+   "kind": "trust",
+   "asset": "bitcoin",
+   "series_key": "X:MSBT",
+   "cik": "2103612",
+   "name": "Morgan Stanley Bitcoin Trust",
+   "fees": {
+    "gross": 0.0014,
+    "net": 0.0014
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2103612/000110465926039992/tm2534140-20_424b3.htm",
+   "checked": "2026-12-20"
+  },
+  "ETHE": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:ETHE",
+   "cik": "1725210",
+   "name": "Grayscale Ethereum Staking ETF",
+   "fees": {
+    "gross": 0.025,
+    "net": 0.025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1725210/000119312526071965/ethe-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "ETH": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:ETH",
+   "cik": "2020455",
+   "name": "Grayscale Ethereum Staking Mini ETF",
+   "fees": {
+    "gross": 0.0015,
+    "net": 0.0015
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2020455/000119312526071961/eth-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "FETH": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:FETH",
+   "cik": "2000046",
+   "name": "Fidelity Ethereum Fund",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2000046/000119312526071486/ck0002000046-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "ETHW": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:ETHW",
+   "cik": "2013744",
+   "name": "Bitwise Ethereum ETF",
+   "fees": {
+    "gross": 0.002,
+    "net": 0.002
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2013744/000119312526104221/ethw-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "EZET": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:EZET",
+   "cik": "2011535",
+   "name": "Franklin Ethereum Trust",
+   "fees": {
+    "gross": 0.0019,
+    "net": 0.0019
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/2011535/000114036126026753/ef20070483_10k.htm",
+   "checked": "2026-12-20"
+  },
+  "QETH": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:QETH",
+   "cik": "1995569",
+   "name": "Invesco Galaxy Ethereum ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1995569/000119312526083578/qeth-20251231.htm",
+   "checked": "2026-12-20"
+  },
+  "ETHV": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:ETHV",
+   "cik": "1860788",
+   "name": "VanEck Ethereum ETF",
+   "fees": {
+    "gross": 0.002,
+    "net": 0.002
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1860788/000093041326000942/c115874_10k-ixbrl.htm",
+   "checked": "2026-12-20"
+  },
+  "TETH": {
+   "kind": "trust",
+   "asset": "ether",
+   "series_key": "X:TETH",
+   "cik": "1992508",
+   "name": "21Shares Ethereum Staking ETF",
+   "fees": {
+    "gross": 0.0021,
+    "net": 0.0021
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1992508/000121390026036641/ea0281823-10k_21shares.htm",
+   "checked": "2026-12-20"
+  },
+  "SIVR": {
+   "kind": "trust",
+   "asset": "silver",
+   "series_key": "X:SIVR",
+   "cik": "1450922",
+   "name": "abrdn Silver ETF Trust",
+   "fees": {
+    "gross": 0.0045,
+    "net": 0.003,
+    "waiver": 0.0015,
+    "waiver_end": "2027-02-28"
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1450922/000199937126004884/sivr-10k_123125.htm",
+   "checked": "2026-12-20",
+   "note": "The sponsor voluntarily waives the fee to 0.30% through 2027-02-28."
+  },
+  "PPLT": {
+   "kind": "trust",
+   "asset": "platinum",
+   "series_key": "X:PPLT",
+   "cik": "1460235",
+   "name": "abrdn Platinum ETF Trust",
+   "fees": {
+    "gross": 0.006,
+    "net": 0.006
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1460235/000199937126004880/pplt-10k_123125.htm",
+   "checked": "2026-12-20"
+  },
+  "PLTM": {
+   "kind": "trust",
+   "asset": "platinum",
+   "series_key": "X:PLTM",
+   "cik": "1690842",
+   "name": "GraniteShares Platinum Trust",
+   "fees": {
+    "gross": 0.005,
+    "net": 0.005
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1690842/000149315226037704/form10-k.htm",
+   "checked": "2026-12-20"
+  },
+  "PALL": {
+   "kind": "trust",
+   "asset": "palladium",
+   "series_key": "X:PALL",
+   "cik": "1459862",
+   "name": "abrdn Palladium ETF Trust",
+   "fees": {
+    "gross": 0.006,
+    "net": 0.006
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1459862/000199937126004881/pall-10k_123125.htm",
+   "checked": "2026-12-20"
+  },
+  "GLDM": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:GLDM",
+   "cik": "1618181",
+   "name": "World Gold Trust",
+   "fees": {
+    "gross": 0.001,
+    "net": 0.001
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1618181/000143774926038191/gldm20260930_10k.htm",
+   "checked": "2026-12-20",
+   "note": "World Gold Trust series GLDM."
+  },
+  "SGOL": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:SGOL",
+   "cik": "1450923",
+   "name": "abrdn Gold ETF Trust",
+   "fees": {
+    "gross": 0.0017,
+    "net": 0.0017
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1450923/000199937126004879/sgol-10k_123125.htm",
+   "checked": "2026-12-20"
+  },
+  "BAR": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:BAR",
+   "cik": "1690437",
+   "name": "GraniteShares Gold Trust",
+   "fees": {
+    "gross": 0.001749,
+    "net": 0.001749
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1690437/000149315226037707/form10-k.htm",
+   "checked": "2026-12-20"
+  },
+  "AAAU": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:AAAU",
+   "cik": "1708646",
+   "name": "Goldman Sachs Physical Gold ETF",
+   "fees": {
+    "gross": 0.0018,
+    "net": 0.0018
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1708646/000119312526067559/d56933d10k.htm",
+   "checked": "2026-12-20"
+  },
+  "IAUM": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:IAUM",
+   "cik": "1759124",
+   "name": "iShares Gold Trust Micro",
+   "fees": {
+    "gross": 0.0009,
+    "net": 0.0007,
+    "waiver": 0.0002,
+    "waiver_end": "2027-06-30"
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1759124/000143774926006057/iaum20251231_10k.htm",
+   "checked": "2026-12-20",
+   "note": "The sponsor voluntarily waives the fee to 0.07% through 2027-06-30."
+  },
+  "OUNZ": {
+   "kind": "trust",
+   "asset": "gold",
+   "series_key": "X:OUNZ",
+   "cik": "1546652",
+   "name": "VanEck Merk Gold ETF",
+   "fees": {
+    "gross": 0.0025,
+    "net": 0.0025
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1546652/000121390026035486/ea0283308-10k_vaneck.htm",
+   "checked": "2026-12-20"
+  },
+  "DBC": {
+   "kind": "trust",
+   "asset": "commodities",
+   "series_key": "X:DBC",
+   "cik": "1328237",
+   "name": "Invesco DB Commodity Index Tracking Fund",
+   "fees": {
+    "gross": 0.0085,
+    "net": 0.0085
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1328237/000119312526368455/d105975d424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Management fee; brokerage commissions are about 0.00% on top."
+  },
+  "GSG": {
+   "kind": "trust",
+   "asset": "commodities",
+   "series_key": "X:GSG",
+   "cik": "1332174",
+   "name": "iShares S&P GSCI Commodity-Indexed Trust",
+   "fees": {
+    "gross": 0.0075,
+    "net": 0.0075
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1332174/000143774926018223/gsg20260520_424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Sponsor's fees, which accrue at up to 0.75% of adjusted net asset value."
+  },
+  "USO": {
+   "kind": "trust",
+   "asset": "oil",
+   "series_key": "X:USO",
+   "cik": "1327068",
+   "name": "United States Oil Fund, LP",
+   "fees": {
+    "gross": 0.0086,
+    "net": 0.0086
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1327068/000207187626000128/i26211_uso-424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Total annual fund operating expenses for 2025: management fee 0.45% plus other expenses 0.41%."
+  },
+  "BNO": {
+   "kind": "trust",
+   "asset": "oil",
+   "series_key": "X:BNO",
+   "cik": "1472494",
+   "name": "United States Brent Oil Fund, LP",
+   "fees": {
+    "gross": 0.0115,
+    "net": 0.0115
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1472494/000207187626000121/i26204_bno-424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Total annual fund operating expenses for 2025: management fee 0.75% plus other expenses 0.40%."
+  },
+  "DBO": {
+   "kind": "trust",
+   "asset": "oil",
+   "series_key": "X:DBO",
+   "cik": "1383058",
+   "name": "Invesco DB Oil Fund",
+   "fees": {
+    "gross": 0.0075,
+    "net": 0.0075
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1383058/000119312526083549/dbo-20251231.htm",
+   "checked": "2026-12-20",
+   "note": "Management fee."
+  },
+  "UNG": {
+   "kind": "trust",
+   "asset": "natural gas",
+   "series_key": "X:UNG",
+   "cik": "1376227",
+   "name": "United States Natural Gas Fund, LP",
+   "fees": {
+    "gross": 0.0117,
+    "net": 0.0117
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1376227/000207187626000124/i26207_ung-424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Total annual fund operating expenses for 2025: management fee 0.60% plus other expenses 0.57%."
+  },
+  "DBA": {
+   "kind": "trust",
+   "asset": "agriculture",
+   "series_key": "X:DBA",
+   "cik": "1383082",
+   "name": "Invesco DB Agriculture Fund",
+   "fees": {
+    "gross": 0.0085,
+    "net": 0.0085
+   },
+   "src": "https://www.sec.gov/Archives/edgar/data/1383082/000119312526368298/d116900d424b3.htm",
+   "checked": "2026-12-20",
+   "note": "Management fee; brokerage commissions are about 0.01% on top."
   }
  }
 }

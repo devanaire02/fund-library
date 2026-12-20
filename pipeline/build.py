@@ -20,7 +20,7 @@ from pipeline import wanted as wanted_list   # `wanted` is the set of steps to r
 
 log = logging.getLogger(__name__)
 
-STEPS = ("tickers", "bulk", "catch_up", "fees", "identify", "classify", "style", "fresh", "yields", "publish")
+STEPS = ("bulk", "catch_up", "tickers", "fees", "identify", "classify", "style", "fresh", "yields", "publish")
 DB_PATH = "state/library.db"
 SITE = Path("site")
 TMP = Path("state/tmp")
@@ -209,9 +209,9 @@ def main(argv: list[str] | None = None) -> int:
                 with timed(name):
                     return run.guard(name, fn, *a, **kw)
 
-        step("tickers", tickers.refresh, conn)
         step("bulk", step_bulk, run, args.cold)
         step("catch_up", holdings.catch_up, conn, today)
+        step("tickers", tickers.refresh, conn)       # after the holdings: closed-end funds are found from the stored filings
 
         if "fees" in wanted:       # the form index is posted the evening of its day, so the daily part asks for yesterday's
             print("step fees", flush=True)
