@@ -561,6 +561,15 @@ def test_an_unknown_market_competes_for_a_plain_line_only_without_a_us_listing(d
     assert keys(db, "ALV", "ONLY") == [AMZN_LEI, FANUC_LEI]    # the US listing; an unknown market when nothing else
 
 
+def test_a_failure_in_the_unmatched_count_never_fails_the_fresh_layer(db, monkeypatch, caplog):
+    def boom(*a, **k):
+        raise RuntimeError("bad holdings")
+    monkeypatch.setattr(fresh, "unmatched", boom)
+    caplog.set_level("INFO", logger="pipeline.fresh")
+    assert refresh(db, today=TODAY) == {"fetched": 0, "accepted": 0}
+    assert "unmatched" in caplog.text and "bad holdings" in caplog.text
+
+
 def test_refresh_logs_the_lines_left_unmatched(db, monkeypatch, caplog):
     add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI)
     accept_fresh(db, "S_A", {**ti(), "holdings": {"AAPL": 6.0, "ZZZZ": 1.5, "9999.TW": 0.5}})

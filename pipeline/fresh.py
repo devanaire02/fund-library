@@ -295,7 +295,10 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
             _save(conn, series, today, asof=ti.get("holdings_as_of"), url=ti.get("page_url") or url, n=ti_count(ti),
                   payload=json.dumps(_trim(ti)), accepted=ok, reason=reason)
             _store_fees(conn, ti, ticker)
-    log_unmatched(conn, ctx)
+    try:
+        log_unmatched(conn, ctx)
+    except Exception:  # a diagnostic count: it must never fail the fresh layer
+        log.exception("fresh: the count of unmatched lines failed")
     out = {"fetched": fetched, "accepted": accepted}
     if stopped:
         out["stopped"] = stopped
