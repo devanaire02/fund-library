@@ -4,7 +4,7 @@
     python scripts/acceptance.py --base site           # a local build
     python scripts/acceptance.py --base https://example.org/fund-library/
 
-Reads manifest.json, tickers.json and fees.json, then the h/ file of each ticker below, and prints one row per check:
+Reads manifest.json, tickers.json, fees.json and stocks.json, then the h/ file of each ticker below, and prints one row per check:
 OK, FAIL or NOTE, the ticker, what was expected and what was found. Exit status 1 if any row is FAIL.
 An unknown value is never read as zero: a missing fee or count is a FAIL "missing".
 Only tickers and published field names appear here. No keys, no identifiers.
@@ -50,6 +50,10 @@ SAME_KEY = [
     ("VTSAX", ("AMZN",), "IVV", "AMZN"),
     ("VTSAX", ("GOOGL", "GOOG"), "IVV", "GOOG"),     # Alphabet's two classes: GOOG merges into Alphabet's row
 ]
+# stocks.json: each of these stocks carries, as its company key, the key VOO's h/ file gives the same ticker. The file stays small.
+STOCKS_FUND = "VOO"
+STOCKS_TICKERS = ("AAPL", "NVDA")
+STOCKS_MAX_BYTES = 3_000_000
 FEE_FIELDS = (("gross", "g"), ("net", "n"), ("fl", "fl"))
 
 
@@ -222,6 +226,38 @@ def check_same_key(rep: Report, site: Site, tickers: dict, ref: str, names: tupl
             f"same key, shown as {merged[0].get('t')}" if merged else f"{name} absent")
 
 
+def check_stocks(rep: Report, site: Site, tickers: dict) -> None:
+    """stocks.json is there, is under STOCKS_MAX_BYTES, and gives each of STOCKS_TICKERS the key the fund's own position
+    for that ticker carries. Keys themselves are not printed."""
+    try:
+        stocks = site.json("stocks.json")
+    except FetchError as e:
+        rep.add("FAIL", "stocks", "stocks.json readable", str(e))
+        return
+    n = site.sizes.get("stocks.json", 0)
+    rep.add("OK" if n <= STOCKS_MAX_BYTES else "FAIL", "stocks", f"stocks.json <= {STOCKS_MAX_BYTES:,} bytes", f"{n:,} bytes")
+    try:
+        rows = own_positions(_h(site, tickers, STOCKS_FUND))
+    except FetchError as e:
+        for t in STOCKS_TICKERS:
+            rep.add("FAIL", t, f"stocks.json key same as {STOCKS_FUND}", f"{STOCKS_FUND} h/ file missing ({e})")
+        return
+    for t in STOCKS_TICKERS:
+        exp = f"stocks.json key same as {STOCKS_FUND}"
+        keys = {p.get("k") for p in rows if p.get("t") == t and p.get("k")}
+        got = (stocks.get(t) or {}).get("k") if isinstance(stocks, dict) else None
+        if not keys:
+            rep.add("FAIL", t, exp, f"missing in {STOCKS_FUND}")
+        elif len(keys) > 1:
+            rep.add("FAIL", t, exp, f"split across {len(keys)} keys in {STOCKS_FUND}")
+        elif not got:
+            rep.add("FAIL", t, exp, "missing (stocks.json has no key for it)")
+        elif got in keys:
+            rep.add("OK", t, exp, "same key")
+        else:
+            rep.add("FAIL", t, exp, "under another key")
+
+
 def style_share(doc: dict) -> float | None:
     """Share of the fund's long stock that carries a size & style: the published rollup, else the positions."""
     ss = (doc.get("x") or {}).get("ss")
@@ -316,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         check_ticker(rep, site, tickers, fees, t, want)
     for ref, names, other, name in SAME_KEY:
         check_same_key(rep, site, tickers, ref, names, other, name)
+    check_stocks(rep, site, tickers)
     check_style(rep, site, tickers, waiting)
     report_sizes(rep, site)
     print(f"\n{len(rep.rows)} rows, {rep.failed} FAIL")

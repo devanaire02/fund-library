@@ -19,10 +19,11 @@ is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not 
 
 | File | What it holds |
 | --- | --- |
-| `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution`, `month` and `waiting` (sec_facts: the month last built, and why a month is being held back) where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `dropped`) |
+| `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution`, `month` and `waiting` (sec_facts: the month last built, and why a month is being held back) where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `stocks`, `dropped`) |
 | `tickers.json` | ticker to `{s: series, c: class, k: etf/mf/mmf/trust/cef/interval/etn, n: name, asset?}` |
 | `fees.json` | class id to `{g gross, n net, wv waiver, we waiver end, b1 12b-1, af acquired-fund fees, fl front load, dl deferred load, to turnover, x10 cost on $10,000 in year 1, ib interest on borrowings, d date, url, src}`; a class with no fee data is absent |
 | `tax.json` | class id to `{tcr: {1,5,10}, d, mix, yld, yld_asof}` (tax cost ratios, the tax mix of distributions, trailing yield) |
+| `stocks.json` | ticker to `{k company key, n, c country, sec, sz, ss}` for individual US-listed stocks. `k` is the key the same company carries in the `h/` files' positions, so a page can merge a stock a client holds with the same company inside a fund; the share classes of one company (GOOG, GOOGL) share it. Tickers are written as the fund files compare them (`BRK.B`, not `BRK/B`). A fund ticker, a `CODE.XX` line, and a ticker whose holders name no clear company are left out; a field that is unknown is left out of its entry, never written as 0 |
 | `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header, `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
 | `index.html` | a one-paragraph description |
 

@@ -36,7 +36,7 @@ def test_manifest_shape(built_db, tmp_path, monkeypatch):
     assert json.loads((tmp_path / "manifest.json").read_text()) == m
     assert m["sources"]["sec_nport"] == {"ok": True}
     assert m["sources"]["tickerinside"]["attribution"] == "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0"
-    assert set(m["counts"]) == {"tickers", "funds", "fees", "securities", "dropped"} and m["counts"]["dropped"] == 0
+    assert set(m["counts"]) == {"tickers", "funds", "fees", "securities", "stocks", "dropped"} and m["counts"]["dropped"] == 0
     assert m["built"].endswith("Z") and m["version"].endswith(".0")
 
 
@@ -200,3 +200,114 @@ def test_a_real_cusip_and_a_real_isin_are_still_caught(built_db, tmp_path, monke
                               ("S999999998", {"s": "S999999998", "n": "Fund jp3633400001", "pos": []}),
                               ("S999999997", {"s": "S999999997", "n": "Developed markets fund", "pos": []})])
     assert write_site(built_db, tmp_path, sources={})["counts"]["dropped"] == 2
+
+
+# ---- stocks.json: an individual stock's ticker to the company key it carries in the funds' h/ documents ----
+
+ALPHABET, APPLE, MICROSOFT = "5493006MHB84DD0ZWV18", "HWUPKR0MPOU8FGXBT394", "INR2EJN1ERAN0W5ZP974"
+
+
+def _company(db, key, name, tickers, sector="technology", country="US", size=None, style=None):
+    """A company in `securities`, with its listings: (ticker, market country or None, registrants)."""
+    db.execute("INSERT INTO securities(key, name, ticker, sector, country, size, style) VALUES (?,?,?,?,?,?,?)",
+               (key, name, tickers[0][0] if tickers else None, sector, country, size, style))
+    db.executemany("INSERT INTO listings(key, ticker, country, n) VALUES (?,?,?,?)", [(key, *t) for t in tickers])
+
+
+@pytest.fixture
+def stocks_site(built_db, tmp_path):
+    _company(built_db, ALPHABET, "Alphabet Inc", [("GOOGL", "US", 40), ("GOOG", "US", 35), ("ABEA", "DE", 2)],
+             size="L", style="G")
+    _company(built_db, APPLE, "Apple Inc", [("AAPL", "US", 90), ("APC", "DE", 3)], size="L", style="G")
+    built_db.execute("INSERT INTO tickers(ticker, series_key, class_id, kind, name) VALUES ('VOO', 'S000002839', 'C000007773', 'etf', 'A fund')")
+    _company(built_db, "N:A FUND SHARES", "A fund", [("VOO", "US", 5), ("VTI", "US", 5)], sector=None, country=None)
+    write_site(built_db, tmp_path, sources={})
+    return tmp_path
+
+
+def _stocks(site):
+    return json.loads((site / "stocks.json").read_text())
+
+
+def test_stocks_lists_us_tickers_with_their_company_key(stocks_site):
+    s = _stocks(stocks_site)
+    assert s["GOOG"]["k"] == s["GOOGL"]["k"] == ALPHABET        # both of Alphabet's share classes carry Alphabet's key
+    assert s["AAPL"] == {"k": APPLE, "n": "Apple Inc", "c": "US", "sec": "technology", "sz": "L", "ss": "LG"}
+
+
+def test_stocks_leaves_out_fund_tickers(stocks_site):
+    s = _stocks(stocks_site)
+    assert "VOO" not in s and "VTI" not in s                    # in tickers.json, so a fund and not a stock
+
+
+def test_stocks_leaves_out_foreign_lines_and_suffixed_tickers(built_db, tmp_path):
+    _company(built_db, ALPHABET, "Alphabet Inc", [("GOOGL", "US", 40), ("ABEA", "DE", 2), ("ABC9", None, 1)])
+    _company(built_db, MICROSOFT, "Microsoft Corp", [("MSFT", "US", 80), ("MSF.DE", "US", 1), ("MSFT.US", "US", 1)])
+    write_site(built_db, tmp_path, sources={})
+    s = json.loads((tmp_path / "stocks.json").read_text())
+    assert set(s) == {"GOOGL", "MSFT"}        # a German line, a line whose market is unknown and CODE.XX lines are out
+
+
+def test_stocks_normalizes_a_class_share_ticker_like_the_fund_files(built_db, tmp_path):
+    _company(built_db, "N:BERKSHIRE", "Berkshire Hathaway Inc", [("BRK/B", "US", 30), ("BF B", "US", 4)])
+    write_site(built_db, tmp_path, sources={})
+    s = json.loads((tmp_path / "stocks.json").read_text())
+    assert s["BRK.B"]["k"] == "N:BERKSHIRE" and s["BF.B"]["k"] == "N:BERKSHIRE" and "BRK/B" not in s
+
+
+def test_stocks_never_writes_unknown_as_zero(built_db, tmp_path):
+    _company(built_db, "N:BARE", "Bare Co", [("BARE", "US", 3)], sector=None, country=None)
+    _company(built_db, "N:HALF", "Half Co", [("HALF", "US", 3)], sector="energy", size="M", style=None)
+    built_db.execute("UPDATE securities SET name = NULL WHERE key = 'N:BARE'")
+    write_site(built_db, tmp_path, sources={})
+    s = json.loads((tmp_path / "stocks.json").read_text())
+    assert s["BARE"] == {"k": "N:BARE"}                         # no name, country, sector, size or style: all left out
+    assert s["HALF"] == {"k": "N:HALF", "n": "Half Co", "c": "US", "sec": "energy", "sz": "M"}   # no style: no "ss"
+    assert all(v not in (0, None) for e in s.values() for v in e.values())
+
+
+def test_stocks_leaves_out_a_sector_the_site_does_not_know(built_db, tmp_path):
+    _company(built_db, "N:ODD", "Odd Co", [("ODD", "US", 3)], sector="mystery")
+    write_site(built_db, tmp_path, sources={})
+    assert "sec" not in json.loads((tmp_path / "stocks.json").read_text())["ODD"]
+
+
+def test_stocks_takes_the_key_the_fund_files_would(built_db, tmp_path):
+    _company(built_db, "N:BIG", "Big Co", [("TWIN", "US", 8)])
+    _company(built_db, "N:SMALL", "Small Co", [("TWIN", "US", 1)])      # 8 of 9 registrants: past two thirds
+    _company(built_db, "N:EVEN1", "Even One", [("SPLIT", "US", 5)])
+    _company(built_db, "N:EVEN2", "Even Two", [("SPLIT", "US", 5)])     # no majority: the page cannot tell, so it is absent
+    write_site(built_db, tmp_path, sources={})
+    s = json.loads((tmp_path / "stocks.json").read_text())
+    assert s["TWIN"]["k"] == "N:BIG" and "SPLIT" not in s
+    assert s["TWIN"]["k"] == rollup.Tickers(built_db).plain("TWIN")[0][0]
+
+
+def test_stocks_counted_in_the_manifest(stocks_site):
+    m = json.loads((stocks_site / "manifest.json").read_text())
+    assert m["counts"]["stocks"] == len(_stocks(stocks_site)) == 3
+
+
+def test_stocks_pass_the_identifier_guard(built_db, tmp_path):
+    cusip = built_db.execute("select cusip from positions where length(cusip) = 9 limit 1").fetchone()[0]
+    _company(built_db, "N:LEAKY", f"Leaky {cusip} Corp", [("LEAK", "US", 3)])
+    write_site(built_db, tmp_path, sources={})                  # the CUSIP is scrubbed from the name, as in an h/ file
+    text = (tmp_path / "stocks.json").read_text()
+    assert cusip not in text and '"LEAK"' in text and "Leaky" in text
+
+
+def test_a_cusip_key_or_a_non_finite_number_in_stocks_stops_the_build(built_db, tmp_path, monkeypatch):
+    monkeypatch.setattr(publish, "_stocks", lambda conn, banned: {"AAA": {"k": "N:A", "cusip": "x"}})
+    with pytest.raises(ValueError, match="stocks.json"):
+        write_site(built_db, tmp_path, sources={})
+    monkeypatch.setattr(publish, "_stocks", lambda conn, banned: {"AAA": {"k": "N:A", "n": float("nan")}})
+    with pytest.raises(ValueError, match="stocks.json"):
+        write_site(built_db, tmp_path, sources={})
+
+
+def test_a_stock_whose_key_is_an_identifier_is_left_out(built_db, tmp_path):
+    cusip = built_db.execute("select cusip from positions where length(cusip) = 9 limit 1").fetchone()[0]
+    _company(built_db, f"U:{cusip}", "Unkeyed Co", [("UNK", "US", 3)])
+    write_site(built_db, tmp_path, sources={})
+    s = json.loads((tmp_path / "stocks.json").read_text())
+    assert "UNK" not in s and cusip not in (tmp_path / "stocks.json").read_text()

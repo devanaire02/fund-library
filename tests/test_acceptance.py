@@ -23,6 +23,7 @@ def _pos(n, tag="P", with_ss=True):
 
 SECTOR = {"technology": 0.99, "not_classified": 0.01}
 AMZN = {"k": "ZXTILKJKG63JELOEG630", "n": "Amazon.com Inc", "t": "AMZN", "a": "stock", "p": 0.03}
+AAPL_KEY, NVDA_KEY = "HWUPKR0MPOU8FGXBT394", "549300S4KLFTLO7GSQ80"
 GOOGL = {"k": "5493006MHB84DD0ZWV18", "n": "Alphabet Inc", "t": "GOOGL", "a": "stock", "p": 0.04}
 
 
@@ -57,7 +58,15 @@ def make_site(root: Path, mutate=None) -> Path:
                 doc["fof"] = [{"s": f"S8{j:08d}", "w": 0.25} for j in range(want["fof"])]
                 doc["pos"].append({"k": "X:AAPL", "n": "Apple Inc", "t": "AAPL", "a": "stock", "p": 0.02, "via": "S800000000"})
             docs[series] = doc
-    state = {"manifest": manifest, "tickers": tickers, "fees": fees, "docs": docs}
+    voo_series = "S000002839"                  # the stock check reads VOO's h/ file for the keys AAPL and NVDA carry
+    tickers["VOO"] = {"s": voo_series, "c": "C000007773", "k": "etf", "n": "Fund VOO"}
+    docs[voo_series] = {"s": voo_series, "src": "sec_nport", "partial": False, "fof": [], "pos": _pos(20, tag="O") + [
+        {"k": AAPL_KEY, "n": "Apple Inc", "t": "AAPL", "a": "stock", "p": 0.07},
+        {"k": NVDA_KEY, "n": "NVIDIA Corp", "t": "NVDA", "a": "stock", "p": 0.07}],
+        "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
+    stocks = {"AAPL": {"k": AAPL_KEY, "n": "Apple Inc", "c": "US", "sec": "technology", "sz": "L", "ss": "LG"},
+              "NVDA": {"k": NVDA_KEY, "n": "NVIDIA Corp", "c": "US", "sec": "technology"}}
+    state = {"manifest": manifest, "tickers": tickers, "fees": fees, "docs": docs, "stocks": stocks}
     if mutate:
         mutate(state)
     (root / "h").mkdir(parents=True, exist_ok=True)
@@ -65,6 +74,8 @@ def make_site(root: Path, mutate=None) -> Path:
     (root / "tickers.json").write_text(json.dumps(state["tickers"]))
     (root / "fees.json").write_text(json.dumps(state["fees"]))
     (root / "tax.json").write_text("{}")
+    if state["stocks"] is not None:
+        (root / "stocks.json").write_text(json.dumps(state["stocks"]))
     for s, d in state["docs"].items():
         (root / "h" / f"{s}.json").write_text(json.dumps(d))
     return root
@@ -381,3 +392,93 @@ def test_goog_fails_while_alphabets_googl_row_is_there(tmp_path, capsys):
                                                                "a": "stock", "p": 0.02}))
     code, out = run(other, capsys)
     assert code == 1 and fails(out, "IVV", "GOOG", "another key")
+
+
+# ---- stocks.json: a stock carries the key the funds give its company ----------------------------
+
+def test_spec_checks_stocks():
+    assert acc.STOCKS_FUND == "VOO" and acc.STOCKS_TICKERS == ("AAPL", "NVDA") and acc.STOCKS_MAX_BYTES == 3_000_000
+
+
+def test_stocks_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    for t in ("AAPL", "NVDA"):
+        assert any(l.startswith("OK") and t in l and "stocks.json" in l for l in out.splitlines()), out
+    assert any(l.startswith("OK") and "stocks.json" in l and "bytes" in l for l in out.splitlines()), out
+
+
+@pytest.mark.parametrize("ticker", ["AAPL", "NVDA"])
+def test_a_stock_under_another_key_than_the_funds_fails(tmp_path, capsys, ticker):
+    def m(s):
+        s["stocks"][ticker]["k"] = "N:" + ticker
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, ticker, "stocks.json", "another key") and "N:" + ticker not in out
+
+
+def test_a_stock_missing_from_stocks_json_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: s["stocks"].pop("NVDA"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "NVDA", "stocks.json", "missing")
+
+
+def test_a_stock_with_no_key_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: s["stocks"]["AAPL"].pop("k"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "AAPL", "stocks.json", "missing")
+
+
+def test_a_stock_the_fund_does_not_hold_fails(tmp_path, capsys):
+    def m(s):
+        s["docs"][s["tickers"]["VOO"]["s"]]["pos"] = [p for p in s["docs"][s["tickers"]["VOO"]["s"]]["pos"] if p.get("t") != "AAPL"]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "AAPL", "VOO")
+
+
+def test_a_stock_the_fund_holds_under_two_keys_fails(tmp_path, capsys):
+    def m(s):
+        s["docs"][s["tickers"]["VOO"]["s"]]["pos"].append({"k": "N:APPLE", "n": "Apple", "t": "AAPL", "a": "stock", "p": 0.01})
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "AAPL", "VOO", "2 keys")
+
+
+def test_a_looked_through_row_is_not_the_funds_own_holding(tmp_path, capsys):
+    def m(s):
+        for p in s["docs"][s["tickers"]["VOO"]["s"]]["pos"]:
+            if p.get("t") == "AAPL":
+                p["via"] = "S800000000"
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "AAPL", "VOO")
+
+
+def test_stocks_json_over_three_million_bytes_fails(tmp_path, capsys):
+    def m(s):
+        s["stocks"]["ZZZZ"] = {"k": "N:ZZZZ", "n": "x" * 3_000_000}
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "stocks.json", "bytes")
+
+
+def test_stocks_json_just_under_the_limit_is_ok(tmp_path, capsys):
+    def m(s):
+        s["stocks"]["ZZZZ"] = {"k": "N:ZZZZ", "n": "x" * 2_900_000}
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+
+
+def test_a_missing_stocks_json_fails_cleanly(tmp_path, capsys):
+    make_site(tmp_path, lambda s: s.update(stocks=None))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "stocks.json")
+
+
+def test_stocks_checks_never_print_a_key(tmp_path, capsys):
+    make_site(tmp_path)
+    _, out = run(tmp_path, capsys)
+    assert AAPL_KEY not in out and NVDA_KEY not in out
