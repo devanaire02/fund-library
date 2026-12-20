@@ -16,7 +16,7 @@ import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from pipeline import classify, fresh, idcheck, rollup, taxdata
+from pipeline import classify, fresh, idcheck, names, rollup, taxdata
 
 log = logging.getLogger(__name__)
 
@@ -61,10 +61,11 @@ def _dump(doc) -> str:
 
 def _tickers(conn) -> dict:
     out = {}
-    for t, s, c, k, n, asset in conn.execute(
-            "SELECT t.ticker, t.series_key, t.class_id, t.kind, COALESCE(t.name, f.name), t.asset FROM tickers t "
+    for t, s, c, k, filed, asset, cik in conn.execute(
+            "SELECT t.ticker, t.series_key, t.class_id, t.kind, COALESCE(t.name, f.name), t.asset, t.cik FROM tickers t "
             "LEFT JOIN funds f ON f.series_key = t.series_key ORDER BY t.ticker"):
-        row = {"s": s, "c": c, "k": k, "n": n, "asset": asset}
+        n, nf = names.publish(filed, cik=cik, ticker=t, class_id=c)      # n is how the name reads, nf the name as filed
+        row = {"s": s, "c": c, "k": k, "n": n, "nf": nf, "asset": asset}
         out[t] = {a: b for a, b in row.items() if b is not None}
     return out
 

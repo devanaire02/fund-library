@@ -20,11 +20,11 @@ is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not 
 | File | What it holds |
 | --- | --- |
 | `manifest.json` | `schema`, `version` (`YYYY-MM-DD.run number`), `built`, `sources` (per source: `ok`, plus `through`, `bulk`, `backlog`, `accepted`, `attribution`, `month` and `waiting` (sec_facts: the month last built, and why a month is being held back) where they apply), `counts` (`tickers`, `funds`, `fees`, `securities`, `stocks`, `dropped`) |
-| `tickers.json` | ticker to `{s: series, c: class, k: etf/mf/mmf/trust/cef/interval/etn, n: name, asset?}` |
+| `tickers.json` | ticker to `{s: series, c: class, k: etf/mf/mmf/trust/cef/interval/etn, n: name, nf?: name as filed, asset?}`; `n` is how the name reads and `nf` the name exactly as the filing gives it, present only where it differs from `n` (see Fund names) |
 | `fees.json` | class id to `{g gross, n net, wv waiver, we waiver end, b1 12b-1, af acquired-fund fees, fl front load, dl deferred load, to turnover, x10 cost on $10,000 in year 1, ib interest on borrowings, d date, url, src}`; a class with no fee data is absent |
 | `tax.json` | class id to `{tcr: {1,5,10}, d, mix, yld, yld_asof}` (tax cost ratios, the tax mix of distributions, trailing yield) |
 | `stocks.json` | ticker to `{k company key, n, c country, sec, sz, ss}` for individual US-listed stocks. `k` is the key the same company carries in the `h/` files' positions, so a page can merge a stock a client holds with the same company inside a fund; the share classes of one company (GOOG, GOOGL) share it. Tickers are written as the fund files compare them (`BRK.B`, not `BRK/B`). A fund ticker, a `CODE.XX` line, and a ticker whose holders name no clear company are left out; a field that is unknown is left out of its entry, never written as 0 |
-| `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header, `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
+| `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header (`n` the series name as it reads, `nf` as filed, only where they differ), `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
 | `index.html` | a one-paragraph description |
 
 Inside `x.bond` of an `h/` document:
@@ -39,6 +39,34 @@ Inside `x.bond` of an `h/` document:
 
 A fund document that would carry a CUSIP or ISIN, or a number that is not finite, is dropped rather than published and
 is counted in `manifest.counts.dropped`. The same problem in a global file stops the build.
+
+## Fund names
+
+A filing's name is often awkward: all capitals, the brand left out, the class repeating the series, a trademark mark. The pipeline keeps
+the filed name in the state database and `pipeline/names.py` works out how it reads when the site is written, in `tickers.json` and in
+the header of each `h/` document. `n` is the name to show and `nf` the name exactly as filed, published only where the two differ.
+`fees.json` carries no names (its `n` is the net expense ratio). Where the filing and a better-known name disagree, the
+better-known one wins; otherwise the name reads as filed.
+
+Rules (1 overrides the others; 2 to 6 all apply, in this order):
+
+1. A street name in `data/names.json` under `street`, keyed by ticker or class id, replaces everything. Each entry names the sponsor page it
+   was checked on.
+2. `(R)`, `(TM)`, `®`, `™`, a trailing `, Inc.` / `Inc` and a trailing `, Series 1` come out.
+3. A part with no lowercase letters becomes title case: of, and, the, for, in, on, at, to, a, an and & stay lower (except first),
+   acronyms stay as written (ETF, S&P, U.S., MSCI, ESG, REIT, AI, TIPS, PIMCO, SPDR, Roman numerals, and two-to-four-letter words with no vowel),
+   and hyphenated and slashed words are cased piece by piece. A part that already has a lowercase letter is never touched.
+4. A Vanguard fund (`Vanguard X Index Fund` or `Vanguard X Fund`) in its `ETF Shares` class reads `Vanguard X ETF`.
+5. A registrant listed under `brands` in `data/names.json` reads `American Funds {name}` (Capital Group's lineup; the filings of the older funds
+   leave the brand out and shorten the name). Registrants are matched by SEC CIK, never by name alone, so a fund of another family that is
+   named alike is not touched.
+6. The class is dropped when it repeats the series name or adds nothing (`Shares`, `ETF Shares` on an ETF), and a class that starts with
+   the series name keeps only what follows (`Class A`).
+
+Maintenance: when a family's filings leave the brand out, add its registrants to `brands` (CIK without leading zeros, the fund's name, and the
+EDGAR page it was checked on). When a widely held fund's familiar name differs from what the rules give, add it to `street` with the sponsor's page.
+Nothing here is guessed: an entry without a page that shows the name is not added. The `EUPAC Fund` entry follows the 2025 rename from EuroPacific
+Growth Fund; recheck the American Funds names if Capital Group renames more of the lineup.
 
 ## Schedule
 

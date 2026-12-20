@@ -19,7 +19,7 @@ from collections import OrderedDict
 from datetime import date
 from typing import Iterator
 
-from pipeline import classify, idcheck, identify
+from pipeline import classify, idcheck, identify, names
 
 log = logging.getLogger(__name__)
 
@@ -171,6 +171,15 @@ class _Ctx:
         if self._banned is None:
             self._banned = idcheck.Banned(self.conn)
         return self._banned
+
+    def registrant(self, series_key: str) -> str | None:
+        """The CIK of the registrant a fund series files under (from its tickers, else its filings), or None."""
+        for sql in ("SELECT cik FROM tickers WHERE series_key = ? AND cik IS NOT NULL LIMIT 1",
+                    "SELECT cik FROM filings WHERE series_key = ? AND cik IS NOT NULL ORDER BY filed DESC LIMIT 1"):
+            row = self.conn.execute(sql, (series_key,)).fetchone()
+            if row:
+                return row[0]
+        return None
 
     def security(self, key: str) -> dict | None:
         if key not in self._sec:
@@ -514,7 +523,10 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         head = {"n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
                 "url": fund["url"], "na": fund["net_assets"]}
         alt = None
-    head["n"] = _scrub(ctx, head["n"])
+    shown, filed = names.publish(head["n"], cik=ctx.registrant(series_key))
+    head["n"], nf = _scrub(ctx, shown), _scrub(ctx, filed)
+    if nf:
+        head["nf"] = nf
     doc = {
         "s": series_key, **head,
         "cov": _r(1 - x["alloc"]["long"][NC] / total_long) if total_long else None,
@@ -525,7 +537,7 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
     # last line of defence: never publish a CUSIP or ISIN. Only text fields are scanned, so digits
     # inside a url or net assets cannot falsely match an all-numeric CUSIP. Everything was scrubbed above,
     # so this fires only if the scrub missed something.
-    texts = [doc["n"]] + [v for r in doc["fof"] + doc["pos"] for v in r.values() if isinstance(v, str)]
+    texts = [t for t in (doc["n"], doc.get("nf")) if t] + [v for r in doc["fof"] + doc["pos"] for v in r.values() if isinstance(v, str)]
     if any(ctx.banned.flags(t) for t in texts):
         raise ValueError(f"{series_key}: document still carries a CUSIP or ISIN")
     return doc
