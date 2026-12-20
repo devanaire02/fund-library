@@ -181,6 +181,11 @@ class _Ctx:
                 return row[0]
         return None
 
+    def street(self, series_key: str) -> str | None:
+        """The street name for the whole series, when one covers all its tickers (`names.series_street`), else None."""
+        rows = self.conn.execute("SELECT ticker, class_id FROM tickers WHERE series_key = ?", (series_key,)).fetchall()
+        return names.series_street(rows) if rows else None
+
     def security(self, key: str) -> dict | None:
         if key not in self._sec:
             row = self.conn.execute("SELECT name, ticker, sector, country, size, style FROM securities WHERE key = ?", (key,)).fetchone()
@@ -523,7 +528,7 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         head = {"n": fund["name"], "asof": fund["report_date"], "filed": fund["filed"], "src": "sec_nport",
                 "url": fund["url"], "na": fund["net_assets"]}
         alt = None
-    shown, filed = names.publish(head["n"], cik=ctx.registrant(series_key))
+    shown, filed = names.publish(head["n"], cik=ctx.registrant(series_key), street=ctx.street(series_key))
     head["n"], nf = _scrub(ctx, shown), _scrub(ctx, filed)
     if nf:
         head["nf"] = nf

@@ -46,20 +46,25 @@ A filing's name is often awkward: all capitals, the brand left out, the class re
 the filed name in the state database and `pipeline/names.py` works out how it reads when the site is written, in `tickers.json` and in
 the header of each `h/` document. `n` is the name to show and `nf` the name exactly as filed, published only where the two differ.
 `fees.json` carries no names (its `n` is the net expense ratio). Where the filing and a better-known name disagree, the
-better-known one wins; otherwise the name reads as filed.
+better-known one wins; otherwise the name reads as filed: `n` falls back to the filed name (cleaned only by rules 2 to 6) when no
+street name applies.
 
 Rules (1 overrides the others; 2 to 6 all apply, in this order):
 
 1. A street name in `data/names.json` under `street`, keyed by ticker or class id, replaces everything. Each entry names the sponsor page it
-   was checked on.
+   was checked on. A ticker row takes its own street name. An `h/` header is for a whole series, so it takes a street name only when the series
+   has exactly one ticker, or one street name covers every ticker of the series; otherwise the header keeps the series name.
 2. `(R)`, `(TM)`, `®`, `™`, a trailing `, Inc.` / `Inc` and a trailing `, Series 1` come out.
 3. A part with no lowercase letters becomes title case: of, and, the, for, in, on, at, to, a, an and & stay lower (except first),
    acronyms stay as written (ETF, S&P, U.S., MSCI, ESG, REIT, AI, TIPS, PIMCO, SPDR, Roman numerals, and two-to-four-letter words with no vowel),
+   brands with their own capitals are written their way (ProFunds, DoubleLine, ClearBridge, iShares, JPMorgan),
    and hyphenated and slashed words are cased piece by piece. A part that already has a lowercase letter is never touched.
 4. A Vanguard fund (`Vanguard X Index Fund` or `Vanguard X Fund`) in its `ETF Shares` class reads `Vanguard X ETF`.
-5. A registrant listed under `brands` in `data/names.json` reads `American Funds {name}` (Capital Group's lineup; the filings of the older funds
-   leave the brand out and shorten the name). Registrants are matched by SEC CIK, never by name alone, so a fund of another family that is
-   named alike is not touched.
+5. A registrant listed under `brands` in `data/names.json` gets `American Funds ` in front of the filed series name (Capital Group's lineup; the
+   filings of the older funds leave the brand out), without doubling it when the name already starts that way. The stored name is used only
+   when the filed name is a short form of it (`Investment Co of America`, `Tax Exempt Bond Fund of America`), so another series of the same
+   registrant keeps its own name. Registrants are matched by SEC CIK, never by name alone, so a fund of another family that is named alike
+   is not touched.
 6. The class is dropped when it repeats the series name or adds nothing (`Shares`, `ETF Shares` on an ETF), and a class that starts with
    the series name keeps only what follows (`Class A`).
 

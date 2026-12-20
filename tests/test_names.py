@@ -61,7 +61,7 @@ TABLE = [
     ("INVESCO EQUITY AND INCOME FUND — CLASS R", None, "ACESX", "Invesco Equity and Income Fund — Class R"),
     ("THE GABELLI GROWTH FUND — CLASS AAA", None, "GABGX", "The Gabelli Growth Fund — Class AAA"),
     ("CALIFORNIA INTERMEDIATE TERM TAX FREE BOND FUND — I CLASS", None, "BCTIX", "California Intermediate-Term Tax-Free Bond Fund — I Class"),
-    ("BLACKROCK MUNIHOLDINGS FUND, INC.", None, "MHD", "BlackRock Muniholdings Fund"),
+    ("BLACKROCK MUNIHOLDINGS FUND, INC.", None, "MHD", "BlackRock MuniHoldings Fund"),
     ("ALLIANCEBERNSTEIN NATIONAL MUNICIPAL INCOME FUND", None, "AFB", "AllianceBernstein National Municipal Income Fund"),
     ("SAAT DEFENSIVE STRATEGY FUND — SAAT DEFENSIVE STRATEGY FUND - CLASS D", None, "SDSDX", "SAAT Defensive Strategy Fund — Class D"),
     ("U.S. GOVERNMENT SELECT MONEY MARKET FUND — U.S. GOVERNMENT SELECT MONEY MARKET FUND", None, "NOSXX",
@@ -79,6 +79,32 @@ TABLE = [
     ("TIPS ESG REIT AI ETF", None, "X", "TIPS ESG REIT AI ETF"),
     ("ONE CHOICE PORTFOLIO: CONSERVATIVE — R CLASS", None, "AORSX", "One Choice Portfolio: Conservative — R Class"),
     ("ARTISAN GLOBAL VALUE FUND II — INVESTOR CLASS", None, "X", "Artisan Global Value Fund II — Investor Class"),
+    # apostrophes
+    ("O'NEIL FUND", None, "X", "O'Neil Fund"),
+    ("D'ARCY GROWTH FUND — CLASS A", None, "X", "D'Arcy Growth Fund — Class A"),
+    ("L'AMBIANCE FUND", None, "X", "L'Ambiance Fund"),
+    # brands and acronyms found in real all-caps filings
+    ("BEAR PROFUND", None, "X", "Bear ProFund"),
+    ("ULTRASHORT DOW 30 PROFUND", None, "X", "UltraShort Dow 30 ProFund"),
+    ("PROFUNDS TRUST", None, "X", "ProFunds Trust"),
+    ("DOUBLELINE CORE FIXED INCOME FUND — CLASS I", None, "X", "DoubleLine Core Fixed Income Fund — Class I"),
+    ("CLEARBRIDGE LARGE CAP GROWTH FUND — CLASS A", None, "X", "ClearBridge Large Cap Growth Fund — Class A"),
+    ("LIBERTYQ GLOBAL EQUITY ETF", None, "X", "LibertyQ Global Equity ETF"),
+    ("SDIT GNMA FUND", None, "X", "SDIT GNMA Fund"),
+    ("T-REX 2X LONG TSLA DAILY TARGET ETF", None, "X", "T-REX 2X Long TSLA Daily Target ETF"),
+    ("REX-OSPREY BTC STAKING ETF", None, "X", "REX-Osprey BTC Staking ETF"),
+    ("SAI GLOBAL ALLOCATION FUND", None, "X", "SAI Global Allocation Fund"),
+    ("KAR SMALL CAP FUND", None, "X", "KAR Small Cap Fund"),
+    ("FPA CRESCENT FUND", None, "X", "FPA Crescent Fund"),
+    ("PIMCO RAE US FUND", None, "X", "PIMCO RAE US Fund"),
+    ("EQ ADVISORS TRUST", None, "X", "EQ Advisors Trust"),
+    ("PUTNAM INTERNATIONAL EQUITY FUND /MA/", None, "X", "Putnam International Equity Fund /MA/"),
+    # a second series filed by a listed American Funds registrant keeps its own name
+    ("AMERICAN FUNDS GLOBAL BALANCED FUND — Class A", 4568, "X", "American Funds Global Balanced Fund — Class A"),
+    ("GLOBAL BALANCED FUND — Class A", 4568, "X", "American Funds Global Balanced Fund — Class A"),
+    ("BALANCED PORTFOLIO — Class A", 4568, "X", "American Funds Balanced Portfolio — Class A"),
+    ("AMERICAN BALANCED FUND — Class A", 4568, "X", "American Funds American Balanced Fund — Class A"),
+    ("TAX EXEMPT BOND FUND OF AMERICA", 50142, "X", "American Funds Tax-Exempt Bond Fund of America"),
 ]
 
 
@@ -175,3 +201,56 @@ def test_h_doc_without_a_change_has_no_nf(built_db, tmp_path):
     write_site(built_db, tmp_path, sources={})
     doc = json.loads((tmp_path / "h" / "S000012762.json").read_text())
     assert doc["n"] == "Fine Fund" and "nf" not in doc
+
+
+def test_second_series_of_a_listed_registrant_is_not_renamed():
+    # a listed CIK only adds the prefix; it never swaps in another fund's stored name
+    assert names.publish("AMERICAN FUNDS GLOBAL BALANCED FUND — Class A", cik=4568) == (
+        "American Funds Global Balanced Fund — Class A", "AMERICAN FUNDS GLOBAL BALANCED FUND — Class A")
+    assert shown("Global Balanced Fund", cik=4568) == "American Funds Global Balanced Fund"
+    assert shown("American Funds Growth Fund of America", cik=44201) == "American Funds Growth Fund of America"   # no doubling
+    assert shown("AMERICAN FUNDS", cik=44201) == "American Funds"
+
+
+def test_apostrophe_names_keep_the_capital_after_it():
+    assert names.title_case("O'NEIL") == "O'Neil" and names.title_case("D'ARCY") == "D'Arcy"
+    assert names.title_case("MCDONALD'S FUND") == "Mcdonald's Fund"        # a trailing 's is not an apostrophe prefix
+
+
+def test_series_street_needs_every_ticker_covered():
+    cfg = names.default()
+    assert names.series_street([("GLD", "C000000001")], cfg) == "SPDR Gold Shares"            # one ticker
+    assert names.series_street([("GLD", "C1"), ("GLD", "C2")], cfg) == "SPDR Gold Shares"     # one entry covers all
+    assert names.series_street([("GLD", "C1"), ("XYZ", "C2")], cfg) is None                   # a ticker without one
+    assert names.series_street([("GLD", "C1"), ("VOO", "C2")], cfg) is None                   # two different names
+    assert names.series_street([("XYZ", "C1")], cfg) is None and names.series_street([], cfg) is None
+    assert names.publish("SPDR Gold Trust", street="SPDR Gold Shares") == ("SPDR Gold Shares", "SPDR Gold Trust")
+
+
+def _one_gld(db):
+    """Series S000012762 with exactly one ticker, GLD, and the filed series name 'SPDR Gold Trust'."""
+    db.execute("UPDATE funds SET name = 'SPDR Gold Trust' WHERE series_key = 'S000012762'")
+    keep = db.execute("SELECT MIN(rowid) FROM tickers WHERE series_key = 'S000012762'").fetchone()[0]
+    db.execute("DELETE FROM tickers WHERE series_key = 'S000012762' AND rowid <> ?", (keep,))
+    db.execute("DELETE FROM tickers WHERE ticker IN ('GLD', 'GLDX')")           # the fixture may already hold one
+    db.execute("UPDATE tickers SET ticker = 'GLD' WHERE rowid = ?", (keep,))
+
+
+def test_h_doc_takes_the_street_name_for_a_single_ticker_series(built_db, tmp_path):
+    _one_gld(built_db)
+    write_site(built_db, tmp_path, sources={})
+    doc = json.loads((tmp_path / "h" / "S000012762.json").read_text())
+    assert doc["n"] == "SPDR Gold Shares" and doc["nf"] == "SPDR Gold Trust"
+    tk = json.loads((tmp_path / "tickers.json").read_text())
+    assert tk["GLD"]["n"] == "SPDR Gold Shares"                       # the same name on the ticker row
+
+
+def test_h_doc_keeps_the_series_name_when_one_entry_does_not_cover_every_ticker(built_db, tmp_path):
+    _one_gld(built_db)
+    row = built_db.execute("SELECT * FROM tickers WHERE ticker = 'GLD'").fetchone()
+    cols = [d[0] for d in built_db.execute("SELECT * FROM tickers LIMIT 0").description]
+    other = dict(zip(cols, row), ticker="GLDX", class_id="C000000999")
+    built_db.execute(f"INSERT INTO tickers ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})", [other[c] for c in cols])
+    write_site(built_db, tmp_path, sources={})
+    doc = json.loads((tmp_path / "h" / "S000012762.json").read_text())
+    assert doc["n"] == "SPDR Gold Trust" and "nf" not in doc

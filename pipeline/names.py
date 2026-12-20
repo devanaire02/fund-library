@@ -10,7 +10,8 @@ Rules, in order (the README lists them too):
 3. A part with no lowercase letters becomes title case (small words lower, acronyms kept, see KEEP). A part that already
    has lowercase letters is never touched.
 4. A Vanguard fund whose class is `ETF Shares` reads `Vanguard X ETF`.
-5. A registrant on the American Funds list in data/names.json (matched by its CIK) reads `American Funds {name}`.
+5. A registrant on the American Funds list in data/names.json (matched by its CIK) gets `American Funds ` in front of the
+   filed series name (never doubled). The stored name is used only when the filed name is a short form of it.
 6. A class that repeats the series name, or adds nothing, is dropped; a class that starts with the series name keeps
    only what follows (`Class A`).
 """
@@ -32,6 +33,7 @@ KEEP = {
     "TIPS", "PIMCO", "SPDR", "ACWI", "EAFE", "EM", "IG", "HY", "IPO", "SMA", "MLP", "BDC", "NYSE", "OTC", "LLC", "LP", "AB",
     "AIG", "AXA", "BMO", "UBS", "ING", "GMO", "SEI", "MFS", "AQR", "DWS", "TCW", "RBC", "BNY", "HSBC", "DFA", "PGIM", "TIAA",
     "CREF", "CIBC", "SAAT", "SIIT", "SIMT", "SEI", "AIM", "ALPS", "AMG", "ARK", "IQ", "EUPAC", "AMCAP", "GAMCO", "SMID", "ICE", "BBB", "CLO", "MBS", "ABS", "USD",
+    "GNMA", "TSLA", "PANW", "SHOP", "SAI", "KAR", "FPA", "RAE", "EQ", "REX", "SDIT", "AAM", "NAA", "ARGA", "MA", "IA", "IB", "AAA",
     "EUR", "II", "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII", "XIII", "XIV", "XV", "NAV", "AMT", "TR", "FX",
 }
 # Brands and compounds with their own capitals.
@@ -39,6 +41,11 @@ MIXED = {
     "JPMORGAN": "JPMorgan", "BLACKROCK": "BlackRock", "ISHARES": "iShares", "WISDOMTREE": "WisdomTree", "PROSHARES": "ProShares",
     "VANECK": "VanEck", "MAINSTAY": "MainStay", "NASDAQ": "Nasdaq", "SMALLCAP": "SmallCap", "MIDCAP": "MidCap",
     "LARGECAP": "LargeCap", "ETFMG": "ETFMG", "ALLIANCEBERNSTEIN": "AllianceBernstein",
+    "PROFUND": "ProFund", "PROFUNDS": "ProFunds", "DOUBLELINE": "DoubleLine", "CLEARBRIDGE": "ClearBridge", "LIBERTYQ": "LibertyQ",
+    "ALPHASIMPLEX": "AlphaSimplex", "MUNIYIELD": "MuniYield", "MUNIHOLDINGS": "MuniHoldings", "MUNICASH": "MuniCash",
+    "FEDFUND": "FedFund", "TEMPCASH": "TempCash",
+    "ULTRASECTOR": "UltraSector", "ULTRASHORT": "UltraShort", "ULTRABULL": "UltraBull", "ULTRABEAR": "UltraBear",
+    "ULTRASMALL": "UltraSmall", "ULTRAMID": "UltraMid", "ULTRANASDAQ": "UltraNasdaq", "ULTRADOW": "UltraDow",
 }
 # Short words with no vowel that are abbreviations of a word, not acronyms.
 ABBREV = {"LTD", "FD", "GRP", "TRST", "STK", "BD", "MGMT", "INTL", "MKT", "MKTS", "CPTL", "PRTF", "SHS", "FDS", "GRTH", "BLDG", "CMN", "SM", "CL", "CLS", "CTR"}
@@ -98,8 +105,8 @@ def _piece(p: str, first: bool, last: bool, prev: str) -> str:
     if 2 <= len(base) <= 4 and base.isalpha() and not set(base) & set("AEIOU"):
         return up                                    # RBC, TCW, NY
     m = APOS.match(base)
-    if m:                                            # O'NEIL -> O'Neil
-        return base[:2].upper() + base[2:].lower() + dots
+    if m:                                            # O'NEIL -> O'Neil, D'ARCY -> D'Arcy
+        return base[:3].upper() + base[3:].lower() + dots
     return base[:1].upper() + base[1:].lower() + dots
 
 
@@ -167,6 +174,19 @@ def _strip_series(cls: str, series: str) -> str:
     return cls
 
 
+def _short(text: str) -> list[str]:
+    """Words of a name for comparing a filed name with a stored one: `Co` is `Company`, hyphens and case do not count."""
+    return ["company" if w == "co" else w for w in _tokens(text)]
+
+
+def _brand(series: str, prefix: str, stored: str) -> str:
+    """The family prefix added to the filed series name (once). The stored name only stands in when the filed name is a
+    short form of it (`Investment Co of America`); a registrant's other series keep their own filed name."""
+    if re.match(rf"{re.escape(prefix)}(?:\s|$)", series, re.I):
+        return series
+    return f"{prefix} {stored if _short(series) == _short(stored) else series}"
+
+
 def _cik(value) -> str | None:
     try:
         return str(int(str(value).strip()))
@@ -189,14 +209,28 @@ def load(path) -> dict:
     return {"street": {k.upper(): v["name"] for k, v in (cfg.get("street") or {}).items()}, "brands": brands}
 
 
+def _street(cfg: dict, ticker, class_id) -> str | None:
+    return cfg["street"].get((class_id or "").upper()) or cfg["street"].get((ticker or "").upper())
+
+
+def series_street(rows, cfg: dict | None = None) -> str | None:
+    """The street name for a whole series, from its `(ticker, class_id)` rows: only when every row has a street name and
+    they are all the same (so a series with one ticker takes that ticker's name). Otherwise None, and the series keeps its
+    own filed name."""
+    cfg = cfg if cfg is not None else default()
+    found = {_street(cfg, t, c) for t, c in rows}
+    return found.pop() if len(found) == 1 and None not in found else None
+
+
 def publish(filed: str | None, *, cik=None, ticker: str | None = None, class_id: str | None = None,
-            cfg: dict | None = None) -> tuple[str | None, str | None]:
-    """`(n, nf)` for a name as filed. `nf` is the filed name, or None when it is the same as `n`."""
+            street: str | None = None, cfg: dict | None = None) -> tuple[str | None, str | None]:
+    """`(n, nf)` for a name as filed. `nf` is the filed name, or None when it is the same as `n`. `street` is a street name
+    already settled by the caller (`series_street`); without it the ticker and class id are looked up."""
     if filed is None or not str(filed).strip():
         return None, None
     filed = str(filed)
     cfg = cfg if cfg is not None else default()
-    street = cfg["street"].get((class_id or "").upper()) or cfg["street"].get((ticker or "").upper())
+    street = street or _street(cfg, ticker, class_id)
     shown = street or _build(filed, _cik(cik), cfg)
     return shown, (None if filed == shown else filed)
 
@@ -216,7 +250,7 @@ def _build(filed: str, cik: str | None, cfg: dict) -> str:
             cls = ""
     brand = cfg["brands"].get(cik) if cik else None
     if brand:
-        series = f"{brand[0]} {brand[1]}"
+        series = _brand(series, *brand)
     if _tokens(cls) == [] or " ".join(_tokens(cls)) in NOTHING:
         cls = ""
     return f"{series}{SEP}{cls}" if cls else series
