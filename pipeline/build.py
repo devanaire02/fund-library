@@ -16,6 +16,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from pipeline import classify, fees, fresh, holdings, identify, net, publish, store, style, taxdata, tickers
+from pipeline import wanted as wanted_list   # `wanted` is the set of steps to run in `main`
 
 log = logging.getLogger(__name__)
 
@@ -246,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error::publish: {e}", flush=True)
             log.exception("publish failed")
             return 1
+        try:       # the wanted-list summary is a courtesy: it never changes the exit code
+            wanted_list.run(conn, os.environ)
+        except Exception as e:
+            _warn("wanted", e)
         return 0
     finally:
         conn.close()

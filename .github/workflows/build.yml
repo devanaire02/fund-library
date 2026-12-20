@@ -25,6 +25,8 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           OPENFIGI_API_KEY: ${{ secrets.OPENFIGI_API_KEY }}
           TIINGO_API_KEY: ${{ secrets.TIINGO_API_KEY }}
+          LOOKUPS_URL: ${{ vars.LOOKUPS_URL }}
+          WANTED_TOKEN: ${{ secrets.WANTED_TOKEN }}
       - uses: actions/cache/save@v4
         if: always()
         with:

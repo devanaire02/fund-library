@@ -47,6 +47,9 @@ bulk set even if none is due). It runs the tests, restores the cached state, run
 state, deploys `site/` to Pages and commits `version.json`. A failing step prints `::warning::` and the run carries on
 with the last good data; the build fails only if publishing fails or the database has no funds.
 
+After publishing, the run summary lists any tickers the lookup service was asked for since the last run, and for each says
+whether the library has it now, TickerInside has it but no SEC filing is in yet, or it needs a hand entry.
+
 Locally: `python -m pipeline.build [--cold] [--only STEP]`, where STEP is one of `tickers, bulk, catch_up, fees,
 identify, classify, style, fresh, yields, publish`.
 
@@ -77,3 +80,14 @@ files in `data/` work the same way: each entry names its source and the date it 
 `python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt && .venv/bin/python -m pytest`
 
 Source check: `python -m pipeline.probe` (also the `probe` workflow).
+
+## Wanted list
+
+The run summary's "Tickers asked for" table needs two settings; without them the step does nothing. The owner sets them once:
+
+1. Make a token: `openssl rand -hex 24`.
+2. Give it to the library: `gh secret set WANTED_TOKEN -R devanaire02/fund-library` (paste it when asked), and
+   `gh variable set LOOKUPS_URL -R devanaire02/fund-library --body "<the Worker's URL>"`.
+3. Give the same token to the Worker: `npx wrangler secret put WANTED_TOKEN`.
+
+The table checks at most 20 tickers on TickerInside a run; a ticker whose check fails is left out and counted in a closing line.
