@@ -11,8 +11,8 @@ class FakeResp:
         self._body = body
         self.headers = headers or {}
 
-    def read(self):
-        return self._body
+    def read(self, n=-1):
+        return self._body if n < 0 else self._body[:n]
 
 
 def test_sec_requires_user_agent(monkeypatch):
@@ -278,3 +278,43 @@ def test_attempts_one_makes_a_single_request(monkeypatch):
     with pytest.raises(net.FetchError) as e:
         net.get_json("https://www.sec.gov/x", attempts=1)
     assert e.value.status == 503 and len(calls) == 1
+
+
+# ---- an error carries what the server said, for callers that need to tell replies apart -----
+
+def test_fetch_error_carries_content_type_and_start_of_body(monkeypatch):
+    page = b"<!DOCTYPE html><html>" + b"x" * 10000
+    monkeypatch.setattr(net, "_open", lambda req, timeout: FakeResp(403, page, {"Content-Type": "text/html"}))
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://unthrottled.example/x")
+    assert e.value.status == 403 and e.value.content_type == "text/html" and e.value.body == page[:4096]
+
+
+def test_fetch_error_body_is_gunzipped(monkeypatch):
+    import gzip
+    xml = b'<?xml version="1.0"?><Error><Code>AccessDenied</Code></Error>'
+    monkeypatch.setattr(net, "_open", lambda req, timeout: FakeResp(
+        403, gzip.compress(xml), {"Content-Type": "application/xml", "Content-Encoding": "gzip"}))
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://unthrottled.example/x")
+    assert e.value.body == xml and e.value.content_type == "application/xml"
+
+
+def test_fetch_error_without_detail_reads_as_before():
+    e = net.FetchError(404, "u")
+    assert (e.status, e.url, e.content_type, e.body) == (404, "u", None, None)
+    assert str(e) == "fetch failed: status=404 url=u"
+
+
+def test_download_error_carries_the_body(monkeypatch, tmp_path):
+    monkeypatch.setattr(net, "_open", lambda req, timeout: StreamResp(403, [b"<html>no</html>"]))
+    with pytest.raises(net.FetchError) as e:
+        net.download("https://unthrottled.example/x", tmp_path / "f.zip")
+    assert e.value.status == 403 and e.value.body == b"<html>no</html>" and not (tmp_path / "f.zip").exists()
+
+
+def test_an_unreadable_error_body_still_raises_the_status(monkeypatch):
+    monkeypatch.setattr(net, "_open", lambda req, timeout: StreamResp(403, [b"x"], fail_after=0))
+    with pytest.raises(net.FetchError) as e:
+        net.get("https://unthrottled.example/x")
+    assert e.value.status == 403 and e.value.body is None

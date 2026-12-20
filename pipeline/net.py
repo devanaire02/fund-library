@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+import zlib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -37,11 +38,19 @@ _lock = threading.Lock()
 _next_slot: dict[str, float] = {}
 
 
+ERROR_BODY_BYTES = 4096   # how much of an error reply a FetchError keeps
+
+
 class FetchError(Exception):
-    def __init__(self, status: int | None, url: str):
+    """A request that failed. For an error status the server's Content-Type and the start of its reply (at most
+    ERROR_BODY_BYTES, decompressed) come along, so a caller can tell a missing file from a refusal page."""
+
+    def __init__(self, status: int | None, url: str, content_type: str | None = None, body: bytes | None = None):
         super().__init__(f"fetch failed: status={status} url={url}")
         self.status = status
         self.url = url
+        self.content_type = content_type
+        self.body = body
 
 
 class _Resp:
@@ -70,6 +79,20 @@ def _open(req: urllib.request.Request, timeout: int):
         return _Resp(r.status, r.headers, r)
     except urllib.error.HTTPError as e:
         return _Resp(e.code, e.headers, e)
+
+
+def _error_detail(resp) -> tuple[str | None, bytes | None]:
+    """(Content-Type, start of the body) of an error reply. Best effort: a body that cannot be read is None."""
+    headers = getattr(resp, "headers", None)
+    ctype = headers.get("Content-Type") if headers else None
+    try:
+        enc = (headers.get("Content-Encoding") or "").lower() if headers else ""
+        raw = resp.read(16 * ERROR_BODY_BYTES if enc == "gzip" else ERROR_BODY_BYTES)
+        if enc == "gzip" and raw:
+            raw = zlib.decompressobj(wbits=31).decompress(raw, ERROR_BODY_BYTES)
+        return ctype, bytes(raw[:ERROR_BODY_BYTES])
+    except Exception:       # a reply cut short, or a body that is not what it claims: the status is what matters
+        return ctype, None
 
 
 def _close(resp) -> None:
@@ -143,7 +166,7 @@ def request(url: str, *, method: str = "GET", headers: dict | None = None,
                 status = resp.status
             else:
                 if resp.status not in RETRY_STATUS:
-                    raise FetchError(resp.status, url)
+                    raise FetchError(resp.status, url, *_error_detail(resp))
                 wait = _retry_after(resp.headers)
                 body = None
         except (OSError, http.client.HTTPException):  # URLError, timeouts, SSL, a body cut short
@@ -225,7 +248,7 @@ def download(url: str, dest, *, headers: dict | None = None, timeout: int = 300)
                         raise http.client.IncompleteRead(b"", promised - written)  # cut short: retry
                     return written
                 if resp.status not in RETRY_STATUS:
-                    raise FetchError(resp.status, url)
+                    raise FetchError(resp.status, url, *_error_detail(resp))
                 wait = _retry_after(resp.headers)
             except (OSError, http.client.HTTPException):
                 last_status = None

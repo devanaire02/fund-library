@@ -451,6 +451,42 @@ def test_plain_stock_whose_ticker_is_not_a_fund_is_unaffected(db):
     assert doc["fof"] == [] and [(p["k"], p["a"], p.get("t")) for p in doc["pos"]] == [(GOOGL_LEI, "stock", "MSFT")]
 
 
+def test_a_foreign_stock_sharing_a_fund_ticker_is_not_looked_through(db):
+    # a gold fund's UK miner whose ticker is also a US Treasury fund's class ticker
+    add_ticker(db, "EDV", "TREAS")
+    add_position(db, "TREAS", name="US Treasury Strip", asset_cat="DBT", issuer_cat="UST", pct=0.9)
+    add_position(db, "GOLD", name="Mining plc", ticker="EDV", asset_cat="EC", issuer_cat="CORP", country="GB", pct=0.3)
+    doc = build_fund(db, "GOLD")
+    assert doc["fof"] == []
+    assert [(p["a"], p.get("t"), p.get("via")) for p in doc["pos"]] == [("stock", "EDV", None)]
+
+
+def test_a_foreign_stock_whose_mapped_ticker_is_a_fund_is_not_looked_through(db):
+    add_idmap(db, "GB0000000001", figi="BBG000000009", ticker="EDV", name="MINING PLC")
+    add_ticker(db, "EDV", "TREAS")
+    add_position(db, "TREAS", name="US Treasury Strip", asset_cat="DBT", issuer_cat="UST", pct=0.9)
+    add_position(db, "GOLD", name="Mining plc", isin="GB0000000001", asset_cat="EC", issuer_cat="CORP", country="GB", pct=0.3)
+    doc = build_fund(db, "GOLD")
+    assert doc["fof"] == [] and [p["a"] for p in doc["pos"]] == ["stock"]
+
+
+def test_a_foreign_stock_coded_holding_found_by_lei_is_still_looked_through(db):
+    add_fund(db, "CHILD", lei="CHILDLEI0000000000077")
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, pct=0.5)
+    add_position(db, "PARENT", name="Global Fund", lei="CHILDLEI0000000000077", asset_cat="EC", issuer_cat="CORP",
+                 country="IE", pct=0.4)
+    doc = build_fund(db, "PARENT")
+    assert [f["s"] for f in doc["fof"]] == ["CHILD"]
+
+
+def test_a_coded_fund_holding_abroad_still_matches_by_ticker(db):
+    add_ticker(db, "KIDIX", "CHILD")
+    add_position(db, "CHILD", name="Apple Inc", lei=AAPL_LEI, pct=0.5)
+    add_position(db, "PARENT", name="Intl Index Fund", ticker="KIDIX", asset_cat="EC", issuer_cat="RF", country="IE", pct=0.4)
+    doc = build_fund(db, "PARENT")
+    assert [f["s"] for f in doc["fof"]] == ["CHILD"]
+
+
 def test_a_stock_row_naming_the_fund_itself_is_not_looked_through(db):
     add_ticker(db, "SELFX", "F")
     add_position(db, "F", name="Own shares", ticker="SELFX", lei=AAPL_LEI, pct=0.3)

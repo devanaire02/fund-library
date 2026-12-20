@@ -275,6 +275,17 @@ def test_unknown_is_never_zero_and_negatives_kept(tmp_path):
     assert d[0] == -500.0 and d[1] == pytest.approx(-0.005) and d[6] == "Commodity" and d[7] == "Trust" and d[8] == "SWP"
 
 
+def test_bulk_keeps_a_coded_category_over_the_filers_words(tmp_path):
+    # the free text only stands in for a code of OTHER: a fund holding coded RF stays RF
+    b = Bulk(tmp_path)
+    b.filing("0000000001-26-000001", holdings=0)
+    b.holding("0000000001-26-000001", ASSET_CAT="EC", OTHER_ASSET="Mutual fund shares", ISSUER_TYPE="RF",
+              OTHER_ISSUER="Registered fund")
+    c = db(tmp_path)
+    load_bulk(c, b.write())
+    assert c.execute("select asset_cat, issuer_cat from positions").fetchone() == ("EC", "RF")
+
+
 def test_bulk_picks_the_latest_filing_per_series(tmp_path):
     b = Bulk(tmp_path)
     b.filing("0000000001-26-000001", rd="30-JUN-2026", filed="28-AUG-2026", holdings=2)
@@ -516,8 +527,15 @@ def test_catch_up_gives_up_on_a_day_after_five_failures(tmp_path, monkeypatch):
 EMPTY_IDX = b"Description: Daily Index\n-----------------------------\n"
 
 
-def index_stub(monkeypatch, missing, status=403):
-    """net.get for daily indexes: the days in `missing` answer `status`, every other day an empty index."""
+SEC_MISSING = (b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not '
+               b'exist.</Message><Key>Archives/edgar/daily-index/2026/QTR4/form.20261012.idx</Key></Error>')
+THROTTLE_PAGE = (b"<!DOCTYPE html>\n<html lang='en'><head><title>SEC.gov | Request Rate Threshold Exceeded</title></head>"
+                 b"<body><h1>Your Request Originates from an Undeclared Automated Tool</h1>" + b"<p>...</p>" * 300 + b"</body></html>")
+
+
+def index_stub(monkeypatch, missing, status=403, ctype="application/xml", body=SEC_MISSING):
+    """net.get for daily indexes: the days in `missing` answer `status` (with that content type and body, by default
+    the SEC's short missing-file reply), every other day an empty index."""
     asked = []
 
     def get(url, **k):
@@ -527,7 +545,7 @@ def index_stub(monkeypatch, missing, status=403):
         day = date(int(ymd[:4]), int(ymd[4:6]), int(ymd[6:]))
         asked.append(day)
         if day in missing:
-            raise net.FetchError(status, url)
+            raise net.FetchError(status, url, ctype, None if body is None else body[:4096])
         return EMPTY_IDX
     monkeypatch.setattr(net, "get", get)
     return asked
@@ -599,3 +617,66 @@ def test_catch_up_any_other_status_still_fails(tmp_path, monkeypatch):
     with pytest.raises(net.FetchError):
         catch_up(c, date(2026, 10, 16))
     assert store.get_meta(c, "daily_through") == "2026-10-11"          # the weekend, not the failed Monday
+
+
+# ---- a throttle page is not a holiday; skipped days are looked at once more ----------------
+
+def test_catch_up_html_403_stops_without_advancing(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 13)}, ctype="text/html", body=THROTTLE_PAGE)
+    with pytest.raises(net.FetchError):
+        catch_up(c, date(2026, 10, 16))
+    assert store.get_meta(c, "daily_through") == "2026-10-12"          # the 12th was read; the 13th will be tried again
+    assert json.loads(store.get_meta(c, "daily_recheck") or "[]") == []
+
+
+def test_catch_up_html_403_marks_the_step_failed(tmp_path, monkeypatch):
+    from pipeline import build
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12)}, ctype="text/html", body=THROTTLE_PAGE)
+    run = build.Run(c, date(2026, 10, 16))
+    run.guard("catch_up", catch_up, c, date(2026, 10, 16))
+    assert run.failed == {"sec_nport"} and store.get_meta(c, "daily_through") == "2026-10-11"     # not past the 12th
+
+
+def test_catch_up_skipped_day_is_rechecked_next_run_and_read_when_it_exists(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    monkeypatch.setattr(edgar, "form_idx", lambda day: edgar.NoIndex() if day == date(2026, 10, 12) else [])
+    catch_up(c, date(2026, 10, 14))                                    # reads the 12th: no index
+    assert json.loads(store.get_meta(c, "daily_recheck")) == ["2026-10-12"]
+    asked = []
+
+    def late(day):                                                     # the 12th's index has appeared since
+        asked.append(day)
+        return [idx_row("NPORT-P", "752177", "0000932471-26-000999")] if day == date(2026, 10, 12) else []
+    monkeypatch.setattr(edgar, "form_idx", late)
+    monkeypatch.setattr(net, "get", lambda url, **k: nport_xml())
+    assert catch_up(c, date(2026, 10, 15)) == 1
+    assert asked == [date(2026, 10, 12), date(2026, 10, 13)]
+    assert count(c, "select count(*) from funds") == 1
+    assert json.loads(store.get_meta(c, "daily_recheck")) == []
+
+
+def test_catch_up_recheck_still_missing_is_dropped(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    asked = index_stub(monkeypatch, {date(2026, 10, 12)})
+    catch_up(c, date(2026, 10, 14))
+    catch_up(c, date(2026, 10, 15))                                    # the 12th once more, then the 13th
+    catch_up(c, date(2026, 10, 16))                                    # the 14th only
+    assert asked == [date(2026, 10, 12), date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)]
+    assert json.loads(store.get_meta(c, "daily_recheck")) == []
+
+
+def test_catch_up_rechecked_day_with_an_index_no_longer_counts_toward_an_outage(tmp_path, monkeypatch):
+    c = db(tmp_path)
+    store.set_meta(c, "daily_through", "2026-10-09")
+    index_stub(monkeypatch, {date(2026, 10, 12), date(2026, 10, 13)})
+    catch_up(c, date(2026, 10, 15))                                    # the 12th and 13th: no index
+    index_stub(monkeypatch, {date(2026, 10, 13), date(2026, 10, 14)})  # the 12th's index turns up late
+    catch_up(c, date(2026, 10, 16))                                    # no outage: the run of misses is the 13th, 14th
+    assert json.loads(store.get_meta(c, "daily_misses")) == ["2026-10-13", "2026-10-14"]
+    assert store.get_meta(c, "daily_through") == "2026-10-14"

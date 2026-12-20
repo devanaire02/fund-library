@@ -626,3 +626,27 @@ def test_daily_other_status_still_fails(tmp_path, monkeypatch, fresh):
     stub(monkeypatch, {}, extra={_idx_url(date(2026, 10, 12)): net.FetchError(401, "x")})
     with pytest.raises(net.FetchError):
         fees.refresh_daily(c, date(2026, 10, 12))
+
+
+
+def test_the_zip_body_is_not_held_by_any_caller_while_it_is_parsed(tmp_path, monkeypatch, conn):
+    # a quarter or year zip is large: once extracted, nothing up the stack may keep it alive during the parse
+    import sys
+    z = make_zip(tmp_path, "m11", num=[fact("ExpensesOverAssets", .0055)])
+    stub(monkeypatch, {BASE + "2026-11_rr1.zip": z})
+    monkeypatch.setattr(fees, "_today", lambda: date(2026, 11, 20))
+    monkeypatch.setattr(fees, "_load_overrides", lambda: NO_OVR)
+    store.set_meta(conn, "rr_loaded", "2026-10")
+    real = fees.parse_rr
+    held = []
+
+    def parse(folder):
+        f = sys._getframe(1)
+        while f is not None:
+            if f.f_globals.get("__name__") == "pipeline.fees":
+                held.extend(k for k, v in f.f_locals.items() if v is z)
+            f = f.f_back
+        return real(folder)
+    monkeypatch.setattr(fees, "parse_rr", parse)
+    out = fees.refresh_monthly(conn)
+    assert out["files"] == ["2026-11"] and held == []

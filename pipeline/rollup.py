@@ -209,11 +209,14 @@ class _Ctx:
         while self._leaf_rows > LEAF_CACHE_ROWS and len(self._leaf) > 1:
             self._leaf_rows -= len(self._leaf.popitem(last=False)[1])
 
-    def child_of(self, pos: dict, current: str) -> str | None:
-        """The series a `fund` position stands for: by LEI, else CUSIP/ISIN -> ticker -> series, else the position's own ticker."""
+    def child_of(self, pos: dict, current: str, by_ticker: bool = True) -> str | None:
+        """The series a position stands for: by LEI, else CUSIP/ISIN -> ticker -> series, else the position's own ticker.
+
+        With by_ticker False only the LEI counts (a ticker can be shared by a foreign listing and a US fund class)."""
         lei = (pos["lei"] or "").strip().upper()
         cands = [self.by_lei.get(lei)] if lei else []
-        cands += [self.ticker_series(pos["m_ticker"]), self.ticker_series(pos["ticker"])]
+        if by_ticker:
+            cands += [self.ticker_series(pos["m_ticker"]), self.ticker_series(pos["ticker"])]
         for c in cands:
             if c and c != current and c in self.funds and self.has_positions(c):
                 return c
@@ -285,13 +288,20 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     return row
 
 
+US_OR_UNKNOWN = ("", "US")
+
+
 def _looks_through(ctx: _Ctx, pos: dict, series: str) -> str | None:
     """The fund series a position stands for, or None.
 
-    A position is a fund when its codes say so (EC + RF), or when it is coded as equity or other but its LEI or ticker
-    is a fund series we hold other than this one: the bulk N-PORT set codes the funds a fund of funds holds that way."""
-    if asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"]) in ("fund", "stock", "other"):
+    A position coded as a fund (EC + RF) is matched every way child_of knows. One coded as equity or other is a fund
+    only when its LEI is a fund series we hold, or, if it is a US holding (or its country is not given), when its
+    mapped or own ticker is: a foreign stock can share its symbol with a US fund class."""
+    a = asset_type(pos["asset_cat"], pos["issuer_cat"], pos["deriv_cat"])
+    if a == "fund":
         return ctx.child_of(pos, series)
+    if a in ("stock", "other"):
+        return ctx.child_of(pos, series, by_ticker=(pos["country"] or "").strip().upper() in US_OR_UNKNOWN)
     return None
 
 

@@ -1,5 +1,7 @@
 from datetime import date
 
+import pytest
+
 from pipeline import edgar, net
 from pipeline.edgar import parse_form_idx
 from tests.helpers import ROOT
@@ -64,3 +66,36 @@ def test_form_idx_found_is_a_plain_list(monkeypatch):
     body = (FIX / "daily_form_idx.txt").read_bytes()
     monkeypatch.setattr(net, "get", lambda url, **kw: body)
     assert not isinstance(edgar.form_idx(date(2026, 12, 18)), edgar.NoIndex)
+
+
+SEC_MISSING = (b'<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not '
+               b'exist.</Message><Key>Archives/edgar/daily-index/2026/QTR4/form.20261012.idx</Key></Error>')
+THROTTLE = (b"<!DOCTYPE html>\n<html lang='en'><head><title>SEC.gov | Request Rate Threshold Exceeded</title></head><body>"
+            + b"<p>...</p>" * 300 + b"</body></html>")
+
+
+def _answer(status, ctype, body):
+    return lambda url, **kw: (_ for _ in ()).throw(net.FetchError(status, url, ctype, body))
+
+
+def test_form_idx_short_xml_403_is_no_index(monkeypatch):
+    monkeypatch.setattr(net, "get", _answer(403, "application/xml", SEC_MISSING))
+    assert isinstance(edgar.form_idx(date(2026, 10, 12)), edgar.NoIndex)
+
+
+def test_form_idx_html_403_is_a_refusal_not_a_holiday(monkeypatch):
+    monkeypatch.setattr(net, "get", _answer(403, "text/html; charset=UTF-8", THROTTLE[:4096]))
+    with pytest.raises(net.FetchError):
+        edgar.form_idx(date(2026, 10, 12))
+
+
+def test_form_idx_html_body_counts_even_without_the_content_type(monkeypatch):
+    monkeypatch.setattr(net, "get", _answer(403, None, b"<html><body>Access Denied</body></html>"))
+    with pytest.raises(net.FetchError):
+        edgar.form_idx(date(2026, 10, 12))
+
+
+def test_form_idx_long_403_body_is_not_a_missing_file(monkeypatch):
+    monkeypatch.setattr(net, "get", _answer(404, "text/plain", b"x" * 4096))
+    with pytest.raises(net.FetchError):
+        edgar.form_idx(date(2026, 10, 12))

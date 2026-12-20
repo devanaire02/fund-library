@@ -423,10 +423,18 @@ def _rr_files(month: str, today: date) -> list[str]:
     return files
 
 
-def _load_rr_file(conn, body: bytes, month: str, out: dict) -> None:
-    """Parse one data-set zip and write its rows; meta `rr_loaded` moves to `month` in the same transaction.
+def _load_rr_file(conn, name: str, month: str, out: dict) -> bool:
+    """Fetch one data-set zip, parse it and write its rows; meta `rr_loaded` moves to `month` in the same transaction.
 
-    Raises zipfile.BadZipFile, ValueError or duckdb.Error with nothing written."""
+    False when the file is not there (404). Raises net.FetchError for any other status, and zipfile.BadZipFile,
+    ValueError or duckdb.Error with nothing written. The zip is fetched here, not by the caller, so this frame holds
+    the only reference and a quarter or year file is freed once it is extracted, before the parse."""
+    try:
+        body = net.get(f"{RR_BASE}{name}_rr1.zip")
+    except net.FetchError as e:
+        if e.status == 404:
+            return False
+        raise
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         _extract(body, folder)
@@ -439,6 +447,7 @@ def _load_rr_file(conn, body: bytes, month: str, out: dict) -> None:
         conn.executemany("UPDATE tickers SET name = ? WHERE class_id = ? AND COALESCE(src, '') != 'override'",
                          [(n, c) for c, n in names.items()])
         store.set_meta(conn, "rr_loaded", month)
+    return True
 
 
 def refresh_monthly(conn) -> dict:
@@ -460,18 +469,13 @@ def refresh_monthly(conn) -> dict:
             if name in tried:
                 continue
             try:
-                body = net.get(f"{RR_BASE}{name}_rr1.zip")
-            except net.FetchError as e:
-                if e.status == 404:
-                    tried[name] = False
-                    continue
+                loaded = _load_rr_file(conn, name, month, out)
+            except (net.FetchError, zipfile.BadZipFile, ValueError, duckdb.Error) as e:
                 out["error"] = f"{name}: {e}"
                 break
-            try:
-                _load_rr_file(conn, body, month, out)
-            except (zipfile.BadZipFile, ValueError, duckdb.Error) as e:
-                out["error"] = f"{name}: {e}"
-                break
+            if not loaded:
+                tried[name] = False
+                continue
             tried[name] = covered = True
             out["files"].append(name)
             break

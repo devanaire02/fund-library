@@ -9,6 +9,7 @@ from pipeline import net
 DAILY_URL = "https://www.sec.gov/Archives/edgar/daily-index/{y}/QTR{q}/form.{ymd}.idx"
 _SPLIT_FORM = re.compile(r"\s{2,}")
 OUTAGE_DAYS = 3        # this many weekdays in a row with no index is an outage, not a holiday
+MISSING_BODY_MAX = 1024   # the SEC's reply for a file that does not exist is a few hundred bytes of XML, never a page
 
 
 class NoIndex(list):
@@ -55,16 +56,32 @@ def parse_form_idx(text: str) -> list[dict]:
     return rows
 
 
+def no_such_file(e: net.FetchError) -> bool:
+    """Whether a 403 or 404 is the SEC saying the file does not exist.
+
+    SEC Archives answer a missing file with 403 (or 404) and a short XML error. A refusal (the "Request Rate Threshold
+    Exceeded" or "Undeclared Automated Tool" page) is also a 403, but it is an HTML page: that is not a missing file."""
+    if e.status not in (403, 404):
+        return False
+    if "html" in (e.content_type or "").lower():
+        return False
+    body = e.body
+    if body is None:            # nothing to go on (a reply that could not be read): the status alone
+        return True
+    head = body[:512].lstrip().lower()
+    return len(body) <= MISSING_BODY_MAX and not head.startswith(b"<!doctype html") and b"<html" not in head
+
+
 def form_idx(day: date) -> list[dict]:
     """The filings indexed for one day. A weekend or holiday has no file: that is an empty NoIndex, not an error.
 
-    SEC Archives answer 403 (a short error page), not 404, for a file that does not exist, so both mean "no index".
-    A run of them on weekdays is how callers tell an outage from a holiday (OUTAGE_DAYS)."""
+    The SEC's missing-file reply (see no_such_file) means "no index". A refusal page raises the FetchError, like any
+    other failure. A run of missing weekdays is how callers tell an outage from a holiday (OUTAGE_DAYS)."""
     url = DAILY_URL.format(y=day.year, q=(day.month - 1) // 3 + 1, ymd=day.strftime("%Y%m%d"))
     try:
         body = net.get(url)
     except net.FetchError as e:
-        if e.status in (403, 404):
+        if no_such_file(e):
             return NoIndex()
         raise
     return parse_form_idx(body.decode("latin-1"))
