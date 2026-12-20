@@ -166,6 +166,34 @@ def to_positions(ti: dict, conn, _ctx=None) -> list[dict]:
     return out
 
 
+def unmatched(conn, _ctx=None) -> tuple[int, int, float, float]:
+    """(lines unmatched, lines, unmatched weight, weight) over every accepted TickerInside file; weights as fractions."""
+    ctx = _ctx or rollup._Ctx(conn)
+    index = ctx.sec_by_ticker
+    lines = missed = 0
+    weight = missed_w = 0.0
+    for (payload,) in conn.execute("SELECT payload FROM fresh WHERE accepted = 1 AND payload IS NOT NULL ORDER BY series_key"):
+        try:
+            ti = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(ti, dict):
+            continue
+        for _, key, w in _holdings(ti):
+            lines += 1
+            weight += w / 100
+            if _resolve(index, key)[0] is None:
+                missed += 1
+                missed_w += w / 100
+    return missed, lines, missed_w, weight
+
+
+def log_unmatched(conn, _ctx=None) -> None:
+    missed, lines, missed_w, weight = unmatched(conn, _ctx)
+    share = f"{missed_w / weight:.1%} of weight" if weight > 0 else "weight unknown"
+    log.info("fresh: %s of %s lines unmatched (%s)", f"{missed:,}", f"{lines:,}", share)
+
+
 def _trim(ti: dict) -> dict:
     out = {k: ti[k] for k in KEEP if k in ti}
     if "identifiers" in out:
@@ -266,6 +294,7 @@ def refresh(conn, budget_s: int = 1800, today: date | None = None) -> dict:
             _save(conn, series, today, asof=ti.get("holdings_as_of"), url=ti.get("page_url") or url, n=ti_count(ti),
                   payload=json.dumps(_trim(ti)), accepted=ok, reason=reason)
             _store_fees(conn, ti, ticker)
+    log_unmatched(conn, ctx)
     out = {"fetched": fetched, "accepted": accepted}
     if stopped:
         out["stopped"] = stopped

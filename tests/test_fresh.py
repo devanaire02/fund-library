@@ -527,3 +527,14 @@ def test_a_home_market_line_resolves_through_its_listing(db, monkeypatch, code, 
     assert db.execute("SELECT ticker FROM securities").fetchone() == ("FANUY",)     # the US ADR is the preferred listing
     p = to_positions({"holdings": {line: 8.9, code + ".NO": 1.0}}, db)
     assert [(x["key"], x["country"]) for x in p] == [(FANUC_LEI, line[-2:]), ("T:" + code + ".NO", "NO")]
+
+
+def test_refresh_logs_the_lines_left_unmatched(db, monkeypatch, caplog):
+    add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI)
+    accept_fresh(db, "S_A", {**ti(), "holdings": {"AAPL": 6.0, "ZZZZ": 1.5, "9999.TW": 0.5}})
+    accept_fresh(db, "S_B", {**ti(), "holdings": {"AAPL": 2.0, "BAD": "x"}})
+    accept_fresh(db, "S_C", {**ti(), "holdings": {"YYYY": 90.0}}, accepted=0)          # not accepted: not counted
+    assert fresh.unmatched(db) == (2, 4, pytest.approx(0.02), pytest.approx(0.10))
+    caplog.set_level("INFO", logger="pipeline.fresh")
+    refresh(db, today=TODAY)
+    assert "fresh: 2 of 4 lines unmatched (20.0% of weight)" in caplog.text
