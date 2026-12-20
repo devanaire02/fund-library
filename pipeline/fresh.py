@@ -17,7 +17,7 @@ import time
 import urllib.parse
 from datetime import date, datetime
 
-from pipeline import net, rollup, store
+from pipeline import identify, net, rollup, store
 
 log = logging.getLogger(__name__)
 
@@ -105,25 +105,49 @@ def usable(ti: dict, fund: dict | None, today: date) -> bool:
 
 
 def _norm(ticker: str | None) -> str:
-    return re.sub(r"[/\s]+", ".", (ticker or "").strip().upper())
+    return rollup.norm_ticker(ticker)
 
 
-def _resolve(index: dict, key: str) -> tuple[str | None, str | None]:
-    """(securities key or None, country code from a `CODE.XX` key or None)."""
+def _choose(cands: list[tuple]) -> str | None:
+    """The company a ticker line means, from (key, lei, positions) candidates.
+
+    The key with the most positions wins when it holds two thirds of the ticker's positions (`identify.MAJORITY`). Short of
+    that, as before: of several keys, the ones with an LEI; then the one left, if only one is."""
+    if not cands:
+        return None
+    counts: dict[str, int] = {}
+    for key, _, n in cands:
+        counts[key] = counts.get(key, 0) + n
+    top = identify.majority(counts)
+    if top:
+        return top
+    keys = list(counts)
+    if len(keys) > 1:
+        keys = list(dict.fromkeys(c[0] for c in cands if c[1])) or keys
+    return keys[0] if len(keys) == 1 else None
+
+
+def _resolve(index: "rollup.Tickers", key: str) -> tuple[str | None, str | None]:
+    """(securities key or None, country code from a `CODE.XX` key or None).
+
+    A plain line is a US listing. A `CODE.XX` line that no US ticker matches is CODE on market XX (ISO country code)."""
     nk = _norm(key)
     if nk.endswith(".PFD"):
         nk = nk[: -len(".PFD")]
-    cands = index.get(nk, [])
+    cands = index.plain(nk)
     country = None
     m = re.fullmatch(r"(.+)\.([A-Z]{2})", nk)
     if m and not cands:
         code, country = m.groups()
-        cands = [c for c in index.get(code, []) if (c[2] or "").upper() == country]
-    if len(cands) > 1:
-        cands = [c for c in cands if c[1]] or cands
-    if len(cands) == 1:
-        return cands[0][0], country
-    return None, country
+        cands = index.abroad(code, country)
+    return _choose(cands), country
+
+
+def _holdings(ti: dict):
+    """(n, ticker line, weight in percent) for each holding with a numeric weight."""
+    for n, (key, w) in enumerate((ti.get("holdings") or {}).items(), start=1):
+        if isinstance(w, (int, float)) and not isinstance(w, bool):
+            yield n, key, w
 
 
 def to_positions(ti: dict, conn, _ctx=None) -> list[dict]:
@@ -132,9 +156,7 @@ def to_positions(ti: dict, conn, _ctx=None) -> list[dict]:
     index = ctx.sec_by_ticker
     series = (ti.get("identifiers") or {}).get("series_id") or ""
     out = []
-    for n, (key, w) in enumerate((ti.get("holdings") or {}).items(), start=1):
-        if not isinstance(w, (int, float)) or isinstance(w, bool):
-            continue
+    for n, key, w in _holdings(ti):
         pfd = key.upper().endswith(".PFD")
         sec_key, country = _resolve(index, key)
         out.append({"series_key": series, "n": n, "name": None, "title": None, "lei": None, "cusip": None, "isin": None,

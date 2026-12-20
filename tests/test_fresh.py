@@ -421,3 +421,109 @@ def test_a_success_or_a_404_resets_the_failure_count(db, monkeypatch):
     calls = stub(monkeypatch, files)
     out = refresh(db, today=TODAY)
     assert len(calls) == 30 and "stopped" not in out
+
+
+# ---- every ticker a company is listed under (live fix 4) ------------------------------------
+
+GOOG_LEI = "5493006MHB84DD0ZWV18"
+AMZN_LEI = "ZXTILKJKG63JELOEG630"
+OTHER_LEI = "549300OTHERLEI000011"
+FANUC_LEI = "353800YIGTW1ZZSMFS09"
+
+
+def hold(db, series, isin, lei=None, name="Co", country="US"):
+    n = db.execute("SELECT COALESCE(MAX(n), 0) + 1 FROM positions WHERE series_key = ?", (series,)).fetchone()[0]
+    db.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat, issuer_cat, country) VALUES (?,?,?,?,?,?,?,?,?)",
+               (series, n, name, lei, isin, 0.01, "EC", "CORP", country))
+
+
+def figi(db, isin, figi_, ticker, name, exch="US"):
+    db.execute("INSERT INTO idmap(id, figi, ticker, name, exch, mapped) VALUES (?,?,?,?,?,'2026-12-19')", (isin, figi_, ticker, name, exch))
+
+
+def securities(db, monkeypatch):
+    from pipeline import classify
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    classify.build_securities(db)
+
+
+def keys(db, *lines):
+    return [p["key"] for p in to_positions({"holdings": {t: 1.0 for t in lines}}, db)]
+
+
+def test_goog_resolves_to_alphabet_through_its_listings(db, monkeypatch):
+    figi(db, "US02079K3059", "BBG009S39JX6", "GOOGL", "ALPHABET INC-CL A")
+    figi(db, "US02079K1079", "BBG009S3NB30", "GOOG", "ALPHABET INC-CL C")
+    for s in ("F1", "F2", "F3"):
+        hold(db, s, "US02079K3059", GOOG_LEI, "Alphabet Inc Class A")
+    hold(db, "F1", "US02079K1079", GOOG_LEI, "Alphabet Inc Class C")
+    hold(db, "F4", "US02079K1079", None, "Alphabet Inc Class C")             # no LEI: it maps through its FIGI
+    securities(db, monkeypatch)
+    assert db.execute("SELECT key, ticker FROM securities").fetchall() == [(GOOG_LEI, "GOOGL")]   # one preferred listing
+    assert keys(db, "GOOG", "GOOGL") == [GOOG_LEI, GOOG_LEI]
+
+
+def test_a_ticker_two_companies_carry_goes_to_the_one_with_most_positions(db, monkeypatch):
+    figi(db, "US0231351067", "BBG000BVPV84", "AMZN", "AMAZON.COM INC")
+    figi(db, "US0231359999", "BBG000ZZZZ01", "AMZN", "AMAZON COM INC")      # another security a filer tied to its own LEI
+    for i in range(9):
+        hold(db, f"F{i}", "US0231351067", AMZN_LEI, "Amazon.com Inc")
+    hold(db, "F9", "US0231359999", OTHER_LEI, "Amazon.com Inc")
+    securities(db, monkeypatch)
+    rows = db.execute("SELECT key, ticker, lei IS NOT NULL FROM securities ORDER BY key").fetchall()
+    assert rows == [("549300OTHERLEI000011", "AMZN", 1), (AMZN_LEI, "AMZN", 1)]   # both carry AMZN and an LEI
+    assert keys(db, "AMZN") == [AMZN_LEI]
+
+
+def test_a_ticker_split_evenly_stays_unmatched(db, monkeypatch):
+    figi(db, "US0000000AA1", "BBG0000EVEN1", "EVEN", "EVEN ONE")
+    figi(db, "US0000000BB2", "BBG0000EVEN2", "EVEN", "EVEN TWO")
+    for s in ("F1", "F2"):
+        hold(db, s, "US0000000AA1", AMZN_LEI)
+        hold(db, s, "US0000000BB2", OTHER_LEI)
+    securities(db, monkeypatch)
+    assert keys(db, "EVEN") == ["T:EVEN"]
+
+
+def test_short_of_two_thirds_the_lei_rule_decides(db, monkeypatch):
+    figi(db, "US0000000AA1", "BBG0000SPLT1", "SPLT", "SPLIT ONE")
+    figi(db, "US0000000BB2", None, "SPLT", "SPLIT TWO CO")
+    for s in ("F1", "F2", "F3"):
+        hold(db, s, "US0000000AA1", AMZN_LEI)
+    for s in ("F4", "F5"):
+        hold(db, s, "US0000000BB2", None, "Split Two Co")                 # no LEI: keyed by name
+    securities(db, monkeypatch)
+    assert sorted(k for (k,) in db.execute("SELECT key FROM securities")) == ["N:SPLIT TWO", AMZN_LEI]
+    assert keys(db, "SPLT") == [AMZN_LEI]                                   # 3 of 5 is no majority: the LEI-bearing one
+
+
+def test_a_stale_securities_row_does_not_block_the_listed_company(db, monkeypatch):
+    figi(db, "US0231351067", "BBG000BVPV84", "AMZN", "AMAZON.COM INC")
+    hold(db, "F1", "US0231351067", AMZN_LEI, "Amazon.com Inc")
+    add_security(db, OTHER_LEI, "AMZN", lei=OTHER_LEI)                        # an old row whose positions are gone
+    securities(db, monkeypatch)                                              # two rows with AMZN and an LEI: was ambiguous
+    assert keys(db, "AMZN") == [AMZN_LEI]
+
+
+def test_a_plain_line_is_a_us_listing_and_code_xx_a_foreign_one(db, monkeypatch):
+    figi(db, "CA8672241079", "BBG000BCC4L6", "SU", "SUNCOR ENERGY INC")
+    figi(db, "FR0000121972", "BBG000BCBFS1", "SU", "SCHNEIDER ELECTRIC SE", exch="FP")
+    hold(db, "F1", "CA8672241079", "549300W70ZOQK1UO4W81", "Suncor Energy Inc", "CA")
+    for s in ("F2", "F3", "F4"):
+        hold(db, s, "FR0000121972", "969500A1YF1XUYYXS284", "Schneider Electric SE", "FR")
+    securities(db, monkeypatch)
+    assert keys(db, "SU", "SU.FR") == ["549300W70ZOQK1UO4W81", "969500A1YF1XUYYXS284"]
+
+
+@pytest.mark.parametrize("code, exch, line", [("6954", "JT", "6954.JP"), ("700", "HK", "700.HK"), ("005930", "KS", "005930.KR"),
+                                              ("2330", "TT", "2330.TW"), ("SIE", "GY", "SIE.DE"), ("ABBN", "SE", "ABBN.CH")])
+def test_a_home_market_line_resolves_through_its_listing(db, monkeypatch, code, exch, line):
+    figi(db, "US3119002024", "BBG000BGHPX4", "FANUY", "FANUC CORP-UNSP ADR")
+    figi(db, "JP3802400006", "BBG000BM1BV4", code, "FANUC CORP", exch=exch)
+    for s in ("F1", "F2", "F3"):
+        hold(db, s, "US3119002024", FANUC_LEI, "Fanuc Corp ADR", "JP")
+    hold(db, "F4", "JP3802400006", FANUC_LEI, "Fanuc Corp", "JP")
+    securities(db, monkeypatch)
+    assert db.execute("SELECT ticker FROM securities").fetchone() == ("FANUY",)     # the US ADR is the preferred listing
+    p = to_positions({"holdings": {line: 8.9, code + ".NO": 1.0}}, db)
+    assert [(x["key"], x["country"]) for x in p] == [(FANUC_LEI, line[-2:]), ("T:" + code + ".NO", "NO")]

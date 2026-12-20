@@ -68,6 +68,52 @@ def _r(x: float) -> float:
     return round(x, 6) + 0.0  # + 0.0 turns -0.0 into 0.0
 
 
+def norm_ticker(ticker: str | None) -> str:
+    """A ticker as the fresh ETF layer compares it: "/" and spaces become dots, upper case."""
+    return re.sub(r"[/\s]+", ".", (ticker or "").strip().upper())
+
+
+class Tickers:
+    """Every ticker a held company trades under, from `listings` (with how many positions carry each listing), and
+    `securities.ticker` for a company with no listing row. Read once per context.
+
+    A candidate is (securities key, lei or None, n): n is the positions behind it, 0 when it came from securities alone.
+    """
+
+    def __init__(self, conn):
+        listed = set()
+        self._us: dict[str, list[tuple]] = {}         # plain lines: US listings, or listings whose place is unknown
+        self._abroad: dict[tuple[str, str], list[tuple]] = {}   # (code, country) -> listings on that market
+        for key, ticker, country, n, lei in conn.execute(
+                "SELECT l.key, l.ticker, l.country, l.n, s.lei FROM listings l LEFT JOIN securities s ON s.key = l.key "
+                "ORDER BY l.key, l.ticker, l.country"):
+            listed.add(key)
+            t = norm_ticker(ticker)
+            if not t:
+                continue
+            cand = (key, (lei or "").strip() or None, n or 0)
+            if country in (None, "US"):
+                self._us.setdefault(t, []).append(cand)
+            if country:
+                self._abroad.setdefault((t, country), []).append(cand)
+        self._primary: dict[str, list[tuple]] = {}    # securities.ticker -> (key, lei, issuer country, has listings)
+        for key, ticker, lei, country in conn.execute(
+                "SELECT key, ticker, lei, country FROM securities WHERE ticker IS NOT NULL ORDER BY key"):
+            t = norm_ticker(ticker)
+            if t:
+                self._primary.setdefault(t, []).append((key, (lei or "").strip() or None, country, key in listed))
+
+    def plain(self, ticker: str) -> list[tuple]:
+        """Candidates for a plain (US) line: its listings, and companies whose own row carries it but have no listing."""
+        return self._us.get(ticker, []) + [(k, lei, 0) for k, lei, _, listed in self._primary.get(ticker, []) if not listed]
+
+    def abroad(self, code: str, country: str) -> list[tuple]:
+        """Candidates for a CODE.XX line: listings of CODE on that market, and companies of that country whose own row
+        carries CODE."""
+        return self._abroad.get((code, country), []) + [(k, lei, 0) for k, lei, c, _ in self._primary.get(code, [])
+                                                        if (c or "").upper() == country]
+
+
 class _Ctx:
     """Lookups shared by every fund built in one run."""
 
@@ -128,15 +174,10 @@ class _Ctx:
         return self._sec[key]
 
     @property
-    def sec_by_ticker(self) -> dict[str, list[tuple]]:
-        """Normalized ticker ("/" and spaces become dots, upper case) -> [(securities key, lei, country)], for the fresh ETF layer."""
+    def sec_by_ticker(self) -> "Tickers":
+        """Every ticker a held company trades under, for the fresh ETF layer (see `Tickers`)."""
         if self._sec_by_ticker is None:
-            self._sec_by_ticker = {}
-            for key, ticker, lei, country in self.conn.execute(
-                    "SELECT key, ticker, lei, country FROM securities WHERE ticker IS NOT NULL ORDER BY key"):
-                norm = re.sub(r"[/\s]+", ".", ticker.strip().upper())
-                if norm:
-                    self._sec_by_ticker.setdefault(norm, []).append((key, (lei or "").strip() or None, country))
+            self._sec_by_ticker = Tickers(self.conn)
         return self._sec_by_ticker
 
     def fresh(self, series_key: str) -> dict | None:

@@ -510,6 +510,10 @@ CVX_LEI = "UXIATLMHWOTM2FM48A45"
 STRAY_LEI = "549300STRAYLEI000099"
 
 
+def listings(db):
+    return sorted(db.execute("SELECT key, ticker, country, n FROM listings").fetchall(), key=lambda r: (r[0], r[1], r[2] or ""))
+
+
 def test_build_securities_keys_a_remapped_position_as_the_rollup_does(monkeypatch, db):
     from pipeline import rollup
     for i, (lei, country) in enumerate([(CVX_LEI, "US")] * 5 + [(STRAY_LEI, "GB"), (None, "US")], start=1):
@@ -527,3 +531,57 @@ def test_build_securities_keys_a_remapped_position_as_the_rollup_does(monkeypatc
     db.execute("UPDATE securities SET sector = 'energy' WHERE key = ?", (CVX_LEI,))
     row = rollup.build_fund(db, "F6")["pos"][0]
     assert (row["k"], row["sec"], row["c"]) == (CVX_LEI, "energy", "US")  # from the row it joined, not its own filing's GB
+
+
+def test_listings_hold_every_ticker_with_where_it_is_listed_and_how_many_positions(monkeypatch, db):
+    class_a, class_c, german, odd = "US02079K3059", "US02079K1079", "DE000A14Y6F1", "XS0000000099"
+    for series in ("F1", "F2", "F3"):
+        add_position(db, series=series, lei=GOOG_LEI, name="Alphabet Inc Class A", isin=class_a)
+    add_position(db, series="F1", lei=GOOG_LEI, name="Alphabet Inc Class C", isin=class_c)
+    add_position(db, series="F4", lei=None, name="Alphabet Inc Class C", isin=class_c)     # no LEI: its FIGI's
+    add_position(db, series="F5", lei=GOOG_LEI, name="Alphabet Inc", isin=german)
+    add_position(db, series="F6", lei=GOOG_LEI, name="Alphabet Inc", isin=odd)
+    add_idmap(db, class_a, "GOOGL", "ALPHABET INC-CL A", exch="US", figi="BBG009S39JX6")
+    add_idmap(db, class_c, "GOOG", "ALPHABET INC-CL C", exch="US", figi="BBG009S3NB30")
+    add_idmap(db, german, "ABEA", "ALPHABET INC-CL A", exch="GR", figi="BBG000BBZZZ1")
+    add_idmap(db, odd, "ABC9", "ALPHABET INC", exch="Q9", figi="BBG000BBZZZ2")              # an exchange code not in the map
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    assert build_securities(db) == 1
+    assert field(db, GOOG_LEI, "ticker") == "GOOGL"
+    assert listings(db) == [(GOOG_LEI, "ABC9", None, 1), (GOOG_LEI, "ABEA", "DE", 1), (GOOG_LEI, "GOOG", "US", 2),
+                            (GOOG_LEI, "GOOGL", "US", 3)]
+
+
+def test_listings_are_rebuilt_each_time(monkeypatch, db):
+    for series in ("F1", "F2"):
+        add_position(db, series=series, lei=GOOG_LEI, name="Alphabet Inc Class A", isin="US02079K3059")
+    add_idmap(db, "US02079K3059", "GOOGL", "ALPHABET INC-CL A", figi="BBG009S39JX6")
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    build_securities(db)
+    build_securities(db)
+    assert listings(db) == [(GOOG_LEI, "GOOGL", "US", 2)]
+    db.execute("DELETE FROM positions WHERE series_key = 'F2'")
+    build_securities(db)
+    assert listings(db) == [(GOOG_LEI, "GOOGL", "US", 1)]
+
+
+def test_exchanges_file():
+    data = load_data("exchanges.json")
+    exch = data["exchanges"]
+    assert data["_about"]
+    assert all(re.fullmatch(r"[A-Z0-9]{2}", k) and re.fullmatch(r"[A-Z]{2}", v) for k, v in exch.items())
+    known = set(load_data("regions.json")["regions"]) | {"US"}
+    assert set(exch.values()) <= known
+    for code, country in {"US": "US", "UN": "US", "UW": "US", "JT": "JP", "JP": "JP", "HK": "HK", "KS": "KR", "TT": "TW",
+                          "GY": "DE", "GR": "DE", "SW": "CH", "SE": "CH", "NO": "NO", "LN": "GB", "FP": "FR", "CH": "CN",
+                          "CN": "CA", "SS": "SE", "AU": "AU", "IT": "IL", "IM": "IT"}.items():
+        assert exch[code] == country, code
+    assert classify.listing_country("JT") == "JP" and classify.listing_country(" jt ") == "JP"
+    assert classify.listing_country("Q9") is None and classify.listing_country(None) is None
+
+
+def test_a_bad_country_in_the_exchanges_file_is_refused():
+    data = copy.deepcopy(load_data("exchanges.json"))
+    data["exchanges"]["JT"] = "Japan"
+    with pytest.raises(ValueError):
+        classify._check("exchanges.json", data)

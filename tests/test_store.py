@@ -82,3 +82,27 @@ def test_connect_adds_checked_column_to_an_old_yields_table(tmp_path):
     c.close()
     conn = store.connect(p)
     assert "checked" in [r[1] for r in conn.execute("PRAGMA table_info(yields)")]
+
+
+def test_connect_adds_the_listings_table_to_a_database_built_before_it(tmp_path, monkeypatch):
+    import sqlite3
+    from pipeline import classify, net
+    p = str(tmp_path / "old.db")
+    c = sqlite3.connect(p)
+    c.executescript(store.SCHEMA)
+    c.execute("DROP TABLE IF EXISTS listings")             # as the database stood before the table existed
+    c.execute("INSERT INTO securities(key, name, ticker) VALUES ('5493006MHB84DD0ZWV18', 'Alphabet Inc', 'GOOGL')")
+    c.execute("INSERT INTO positions(series_key, n, name, lei, isin, pct, asset_cat) "
+              "VALUES ('S1', 1, 'Alphabet Inc Class C', '5493006MHB84DD0ZWV18', 'US02079K1079', 0.01, 'EC')")
+    c.execute("INSERT INTO idmap(id, figi, ticker, name, exch) VALUES ('US02079K1079', 'BBG009S3NB30', 'GOOG', 'ALPHABET INC-CL C', 'US')")
+    c.commit()
+    assert "listings" not in {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    c.close()
+    conn = store.connect(p)
+    assert [r[1] for r in conn.execute("PRAGMA table_info(listings)")] == ["key", "ticker", "country", "n"]
+    assert conn.execute("SELECT key, ticker FROM securities").fetchall() == [("5493006MHB84DD0ZWV18", "GOOGL")]
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    classify.build_securities(conn)
+    assert conn.execute("SELECT key, ticker, country, n FROM listings").fetchall() == [("5493006MHB84DD0ZWV18", "GOOG", "US", 1)]
+    conn.close()
+    store.connect(p).close()                                 # and connecting again changes nothing

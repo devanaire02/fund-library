@@ -21,6 +21,7 @@ import collections
 import datetime as dt
 import functools
 import json
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -66,6 +67,9 @@ def _check(name: str, data: dict) -> None:
         raise ValueError(f"{name}: unknown sector {sorted(bad)}")
     if name == "regions.json" and (bad := set(data["regions"].values()) - set(REGIONS)):
         raise ValueError(f"{name}: unknown region {sorted(bad)}")
+    if name == "exchanges.json" and (bad := sorted(f"{k}: {v}" for k, v in data["exchanges"].items()
+                                                   if not (re.fullmatch(r"[A-Z0-9]{2}", k) and re.fullmatch(r"[A-Z]{2}", v)))):
+        raise ValueError(f"{name}: not an exchange code and a two-letter country {bad}")
 
 
 @functools.cache
@@ -85,6 +89,11 @@ def sector_for_sic(sic) -> str | None:
         if lo <= code <= hi:
             return sector
     return None
+
+
+def listing_country(exch: str | None) -> str | None:
+    """ISO two-letter country of the market an OpenFIGI exchange code names; None when the code is missing or not known."""
+    return _data("exchanges.json")["exchanges"].get((exch or "").strip().upper())
 
 
 def region_for(country: str | None) -> str:
@@ -133,7 +142,7 @@ def _scan(conn) -> dict[str, dict]:
         except ValueError:
             continue
         info = issuers.setdefault(key, {"names": collections.Counter(), "countries": collections.Counter(),
-                                        "isins": set(), "listings": collections.Counter()})
+                                        "isins": set(), "listings": collections.Counter(), "tickers": collections.Counter()})
         label = (name or title or "").strip()
         if label:
             info["names"][label] += count
@@ -144,6 +153,8 @@ def _scan(conn) -> dict[str, dict]:
             info["isins"].add(isin)
         if ticker or figi:
             info["listings"][(exch == "US", ticker, figi)] += count
+        if ticker:
+            info["tickers"][(ticker, listing_country(exch))] += count
     return issuers
 
 
@@ -161,7 +172,8 @@ def _listing(listings: collections.Counter) -> tuple[str | None, str | None, boo
 
 
 def build_securities(conn) -> int:
-    """Upsert one row per issuer key from stock positions. Returns the number of rows written."""
+    """Upsert one row per issuer key from stock positions, and rewrite `listings` (every ticker each issuer's positions map
+    to, the country of that market, how many positions carry it). Returns the number of securities rows written."""
     issuers = _scan(conn)
     ciks: dict[str, str] = {}
     if any(_listing(i["listings"])[0] for i in issuers.values()):
@@ -170,12 +182,15 @@ def build_securities(conn) -> int:
                 ciks.setdefault(str(v["ticker"]).upper(), str(v["cik_str"]))
         except net.FetchError:
             pass                                        # cik is only a convenience: try again next run
-    rows = []
+    rows, listings = [], []
     for key, info in issuers.items():
         ticker, figi, _ = _listing(info["listings"])
         lei = key if identify.LEI_RE.match(key) else None
         rows.append((key, _top(info["names"]), ticker, figi, lei, ciks.get(ticker.upper()) if ticker else None))
+        listings += [(key, t, country, n) for (t, country), n in info["tickers"].items()]
     with store.transaction(conn):
+        conn.execute("DELETE FROM listings")            # rebuilt whole: a listing whose positions are gone goes with them
+        conn.executemany("INSERT INTO listings(key, ticker, country, n) VALUES(?,?,?,?)", listings)
         conn.executemany(
             """INSERT INTO securities(key, name, ticker, figi, lei, cik) VALUES(?,?,?,?,?,?)
                ON CONFLICT(key) DO UPDATE SET name = COALESCE(excluded.name, securities.name),
