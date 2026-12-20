@@ -1,0 +1,124 @@
+{
+ "_about": "Names as shown. `street` wins over every rule; each entry's src is the sponsor's own page for the fund. `brands` lists registrants (by SEC CIK, no leading zeros) whose filings leave the family brand out; the name is the fund's name without the brand. Each registrant is a single-fund filer, checked against its EDGAR company page on 2026-12-20.",
+ "street": {
+  "VOO": {
+   "name": "Vanguard S&P 500 ETF",
+   "src": "https://investor.vanguard.com/investment-products/etfs/profile/voo",
+   "checked": "2026-12-20",
+   "filed": "Vanguard 500 Index Fund — ETF Shares"
+  },
+  "GLD": {
+   "name": "SPDR Gold Shares",
+   "src": "https://www.ssga.com/us/en/intermediary/etfs/spdr-gold-shares-gld",
+   "checked": "2026-12-20",
+   "filed": "SPDR Gold Trust"
+  },
+  "GLDM": {
+   "name": "SPDR Gold MiniShares Trust",
+   "src": "https://www.ssga.com/us/en/intermediary/etfs/spdr-gold-minishares-gldm",
+   "checked": "2026-12-20",
+   "filed": "World Gold Trust"
+  }
+ },
+ "brands": {
+  "american_funds": {
+   "prefix": "American Funds",
+   "about": "Capital Group's American Funds lineup. Series filed without the brand (GROWTH FUND OF AMERICA, INVESTMENT CO OF AMERICA, EUPAC FUND) read as the brand plus the fund's name.",
+   "registrants": {
+    "4405": {
+     "name": "AMCAP Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000004405"
+    },
+    "4568": {
+     "name": "American Balanced Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000004568"
+    },
+    "5506": {
+     "name": "American Mutual Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000005506"
+    },
+    "13075": {
+     "name": "Bond Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000013075"
+    },
+    "39473": {
+     "name": "Fundamental Investors",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000039473"
+    },
+    "44201": {
+     "name": "Growth Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000044201"
+    },
+    "50013": {
+     "name": "Income Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000050013"
+    },
+    "50142": {
+     "name": "Tax-Exempt Bond Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000050142"
+    },
+    "51931": {
+     "name": "Investment Company of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000051931"
+    },
+    "71516": {
+     "name": "New Perspective Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000071516"
+    },
+    "104865": {
+     "name": "Washington Mutual Investors Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000104865"
+    },
+    "719603": {
+     "name": "EUPAC Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000719603",
+     "note": "Filed as EUPAC FUND since 2025-05-01 (EuroPacific Growth Fund before that); the sponsor uses EUPAC Fund."
+    },
+    "719608": {
+     "name": "New Economy Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000719608"
+    },
+    "811968": {
+     "name": "Capital Income Builder",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000811968"
+    },
+    "812303": {
+     "name": "Capital World Bond Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000812303"
+    },
+    "823620": {
+     "name": "American High-Income Trust",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000823620"
+    },
+    "826813": {
+     "name": "Intermediate Bond Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000826813"
+    },
+    "858744": {
+     "name": "SmallCap World Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000858744"
+    },
+    "894005": {
+     "name": "Capital World Growth and Income Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000894005"
+    },
+    "909427": {
+     "name": "Limited Term Tax-Exempt Bond Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000909427"
+    },
+    "925950": {
+     "name": "American High-Income Municipal Bond Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0000925950"
+    },
+    "1073330": {
+     "name": "New World Fund",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001073330"
+    },
+    "1368040": {
+     "name": "Short-Term Bond Fund of America",
+     "src": "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001368040"
+    }
+   }
+  }
+ }
+}
