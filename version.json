@@ -1,11 +1,11 @@
 {
- "version": "2026-12-20.3",
- "built": "2026-12-20T01:04:52Z",
+ "version": "2026-12-20.5",
+ "built": "2026-12-20T02:50:59Z",
  "counts": {
   "tickers": 28699,
-  "funds": 13919,
-  "fees": 8813,
-  "securities": 42081,
+  "funds": 13993,
+  "fees": 34607,
+  "securities": 42615,
   "dropped": 0
  }
 }
