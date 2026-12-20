@@ -515,6 +515,9 @@ def test_a_plain_line_is_a_us_listing_and_code_xx_a_foreign_one(db, monkeypatch)
     assert keys(db, "SU", "SU.FR") == ["549300W70ZOQK1UO4W81", "969500A1YF1XUYYXS284"]
 
 
+# Covers idmap rows that hold the home listing (OpenFIGI's answer had no US line, or a later change stores the home line).
+# Today identify._pick keeps the US line when there is one, so most foreign ordinaries hold only a US OTC line: see the
+# companion test below, which pins that documented limitation.
 @pytest.mark.parametrize("code, exch, line", [("6954", "JT", "6954.JP"), ("700", "HK", "700.HK"), ("005930", "KS", "005930.KR"),
                                               ("2330", "TT", "2330.TW"), ("SIE", "GY", "SIE.DE"), ("ABBN", "SE", "ABBN.CH")])
 def test_a_home_market_line_resolves_through_its_listing(db, monkeypatch, code, exch, line):
@@ -527,6 +530,18 @@ def test_a_home_market_line_resolves_through_its_listing(db, monkeypatch, code, 
     assert db.execute("SELECT ticker FROM securities").fetchone() == ("FANUY",)     # the US ADR is the preferred listing
     p = to_positions({"holdings": {line: 8.9, code + ".NO": 1.0}}, db)
     assert [(x["key"], x["country"]) for x in p] == [(FANUC_LEI, line[-2:]), ("T:" + code + ".NO", "NO")]
+
+
+def test_an_otc_only_idmap_row_leaves_the_home_market_line_unmatched(db, monkeypatch):
+    """The documented limitation: idmap kept the US OTC line of the Tokyo ordinary, so 6954 on JP is never stored."""
+    figi(db, "US3119002024", "BBG000BGHPX4", "FANUY", "FANUC CORP-UNSP ADR")
+    figi(db, "JP3802400006", "BBG000BM1C22", "FANUF", "FANUC CORP", exch="US")
+    for s in ("F1", "F2", "F3"):
+        hold(db, s, "US3119002024", FANUC_LEI, "Fanuc Corp ADR", "JP")
+    hold(db, "F4", "JP3802400006", FANUC_LEI, "Fanuc Corp", "JP")
+    securities(db, monkeypatch)
+    assert sorted(db.execute("SELECT ticker, country FROM listings")) == [("FANUF", "US"), ("FANUY", "US")]
+    assert keys(db, "6954.JP", "FANUF") == ["T:6954.JP", FANUC_LEI]
 
 
 def filed_by(db, series, cik):

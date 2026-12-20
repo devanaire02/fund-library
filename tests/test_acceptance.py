@@ -366,3 +366,18 @@ def test_a_reference_company_missing_or_split_fails(tmp_path, capsys):
                                                                "a": "stock", "p": 0.01}))
     code, out = run(other, capsys)
     assert code == 1 and fails(out, "IVV", "GOOG", "2 keys in VTSAX")
+
+
+def test_goog_fails_while_alphabets_googl_row_is_there(tmp_path, capsys):
+    """Alphabet's own row (shown as GOOGL) must not let a GOOG line that missed it pass."""
+    make_site(tmp_path, lambda s: _doc(s, "IVV")["pos"].append({"k": "T:GOOG", "n": "GOOG", "t": "GOOG", "a": "stock",
+                                                                  "p": 0.02}))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "unmatched")
+
+    other = tmp_path / "b"
+    other.mkdir()
+    make_site(other, lambda s: _doc(s, "IVV")["pos"].append({"k": "N:ALPHABET C", "n": "Alphabet Inc Class C", "t": "GOOG",
+                                                               "a": "stock", "p": 0.02}))
+    code, out = run(other, capsys)
+    assert code == 1 and fails(out, "IVV", "GOOG", "another key")
