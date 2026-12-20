@@ -53,14 +53,22 @@ def ttm_yield(rows: list[dict]) -> float | None:
 
 def tcr_rows(conn) -> dict[str, dict]:
     out: dict[str, dict] = {}
+    total = left_out = 0
     q = "SELECT class_id, years, before_tax, after_dist, filed FROM returns ORDER BY class_id, years"
     for cid, years, before, after, filed in conn.execute(q):
         if years not in PERIODS or before is None or after is None:
             continue
+        total += 1
+        t = fees.tcr(before, after)
+        if t is None:  # unknown is an absent key, never zero
+            left_out += 1
+            continue
         e = out.setdefault(cid, {"tcr": {}, "d": None})
-        e["tcr"][str(years)] = fees.tcr(before, after)
+        e["tcr"][str(years)] = t
         if filed and (e["d"] is None or filed > e["d"]):
             e["d"] = filed
+    if left_out:
+        log.info("tax cost ratio: %s of %s pairs left out (impossible or implausible)", f"{left_out:,}", f"{total:,}")
     return out
 
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import math
 import re
 import tempfile
 import xml.etree.ElementTree as ET
@@ -56,9 +57,23 @@ def _today() -> date:
     return date.today()
 
 
-def tcr(before: float, after_dist: float) -> float:
-    """Tax cost ratio: the share of the pre-tax return lost to taxes on distributions."""
-    return 1 - (1 + after_dist) / (1 + before)
+TCR_MIN = -0.01  # rounding in filed figures; a real tax cost is never negative
+TCR_MAX = 0.25   # above this every filed pair seen was a unit mistake
+
+
+def tcr(before: float | None, after_dist: float | None) -> float | None:
+    """Tax cost ratio: the share of the pre-tax return lost to taxes on distributions.
+
+    None (unknown) when either return is missing or not finite, when either is -100 % or worse (impossible
+    for a fund that still exists), or when the ratio falls outside TCR_MIN..TCR_MAX (a tagging or unit
+    error in the filing). Inside the band the value is returned as is: nothing is clamped, rounded or repaired.
+    """
+    if before is None or after_dist is None or not math.isfinite(before) or not math.isfinite(after_dist):
+        return None
+    if 1 + before <= 0 or 1 + after_dist <= 0:
+        return None
+    r = 1 - (1 + after_dist) / (1 + before)
+    return r if TCR_MIN <= r <= TCR_MAX else None
 
 
 # ---- reading the data sets ---------------------------------------------

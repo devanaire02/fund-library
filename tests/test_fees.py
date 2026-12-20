@@ -155,6 +155,35 @@ def test_tcr():
     assert tcr(0.10, 0.09) == pytest.approx(0.0090909, rel=1e-4)
 
 
+def test_tcr_minus_one_is_unknown():
+    assert tcr(-1.0, -0.79) is None
+    assert tcr(-4.5, None) is None
+    assert tcr(0.05, -1.0) is None
+
+
+def test_tcr_non_finite_is_unknown():
+    nan, inf = float("nan"), float("inf")
+    for b, a in [(nan, 0.05), (0.05, nan), (inf, 0.05), (0.05, inf), (-inf, 0.05), (0.05, -inf)]:
+        assert tcr(b, a) is None
+
+
+def test_tcr_unit_mistake_is_unknown():
+    assert tcr(14.31, 0.1226) is None
+    assert tcr(6.36, 4.34) is None
+
+
+def test_tcr_after_above_before_is_unknown():
+    assert tcr(0.1788, 1.6479) is None
+    assert tcr(0.0118, 0.0961) is None
+
+
+def test_tcr_band_edges():
+    assert tcr(0.10, 0.1055) == pytest.approx(-0.005, abs=1e-9)
+    assert tcr(0.1198, -0.0988) == pytest.approx(0.1952, abs=1e-3)
+    assert tcr(0.1198, -0.0988) == 1 - (1 - 0.0988) / (1 + 0.1198)   # unchanged: no rounding or clamping
+    assert tcr(0.10, 0.09) == pytest.approx(0.0090909, rel=1e-4)
+
+
 # ---- more parse_rr -----------------------------------------------------
 
 def test_real_rows_and_names():

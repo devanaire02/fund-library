@@ -85,6 +85,33 @@ def test_tcr_rows_omits_missing_period_and_class(db):
     assert "C2" not in out
 
 
+def test_tcr_rows_leaves_out_unknown_periods(db):
+    add_return(db, "C1", 1, 0.10, 0.09, "2026-01-01")
+    add_return(db, "C1", 5, -1.0, -0.79, "2026-05-01")
+    add_return(db, "C2", 5, -1.0, -0.79, "2026-05-01")
+    out = tcr_rows(db)
+    assert set(out["C1"]["tcr"]) == {"1"}
+    assert out["C1"]["d"] == "2026-01-01"
+    assert "C2" not in out
+
+
+def test_tcr_rows_logs_count_left_out(db, caplog):
+    add_return(db, "C1", 1, 0.10, 0.09)
+    add_return(db, "C1", 5, -1.0, -0.79)
+    add_return(db, "C2", 5, 14.31, 0.1226)
+    with caplog.at_level("INFO", logger="pipeline.taxdata"):
+        tcr_rows(db)
+    assert "tax cost ratio: 2 of 3 pairs left out" in caplog.text
+
+
+def test_doc_survives_an_impossible_return(db, monkeypatch):
+    monkeypatch.setattr(taxdata, "load_taxmix", lambda: {})
+    add_return(db, "C1", 1, 0.10, 0.09)
+    add_return(db, "C1", 5, -1.0, -0.79)
+    out = doc(db)
+    assert set(out["C1"]["tcr"]) == {"1"}
+
+
 def test_doc_applies_mix_to_every_class_of_series_and_omits_missing(db, monkeypatch):
     add_ticker(db, "AAA", "S1", "C1")
     add_ticker(db, "AAAX", "S1", "C2")
