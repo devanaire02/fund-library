@@ -576,3 +576,57 @@ def test_caches_do_not_change_any_document(db, monkeypatch):
     assert set(shared) >= {"TD2030", "TD2040", "TD2050", "CYA", "D0"}
     assert json.dumps(shared, sort_keys=True) == json.dumps(alone, sort_keys=True)
     assert shared["TD2040"]["fof"] and any(p.get("via") == "IDX2" for p in shared["TD2050"]["pos"])
+
+
+# ---- one company, one key: a FIGI's issuer by majority (live fix 4) -------------------------
+
+CVX_LEI = "UXIATLMHWOTM2FM48A45"        # the issuer most filers name
+STRAY_LEI = "549300STRAYLEI000099"      # one filer's stray LEI for the same security
+
+
+def _cvx(db, majority, minority, no_lei=1):
+    """`majority` funds name CVX_LEI, `minority` name STRAY_LEI and `no_lei` name none, all for one FIGI."""
+    funds, i = [], 0
+    for lei, count in ((CVX_LEI, majority), (STRAY_LEI, minority), (None, no_lei)):
+        for _ in range(count):
+            i += 1
+            isin = f"US1667641{i:02d}5"
+            add_idmap(db, isin, figi="BBG000K4ND22", ticker="CVX", name="CHEVRON CORP")
+            add_position(db, f"F{i}", name="Chevron Corp", lei=lei, isin=isin, country="US", pct=0.01)
+            funds.append((f"F{i}", lei))
+    return funds
+
+
+def test_majority_needs_two_thirds_of_the_claims():
+    assert identify.MAJORITY == 2 / 3
+    assert identify.majority({"A": 5, "B": 1}) == "A"
+    assert identify.majority({"A": 2, "B": 1}) == "A" and identify.majority({"A": 4, "B": 2}) == "A"   # two thirds exactly
+    assert identify.majority({"A": 3, "B": 2}) is None
+    assert identify.majority({"A": 1, "B": 1}) is None
+    assert identify.majority({"A": 1}) == "A"
+    assert identify.majority({}) is None and identify.majority({"A": 0}) is None
+
+
+def test_a_figi_five_to_one_maps_every_position_to_the_majority_lei(db):
+    funds = _cvx(db, majority=5, minority=1)
+    assert rollup._Ctx(db).figi_lei == {"BBG000K4ND22": CVX_LEI}
+    for series, lei in funds:
+        assert [p["k"] for p in build_fund(db, series)["pos"]] == [CVX_LEI], (series, lei)   # the stray LEI and no LEI too
+
+
+def test_a_figi_split_three_to_two_stays_unmapped(db):
+    funds = _cvx(db, majority=3, minority=2)
+    assert rollup._Ctx(db).figi_lei == {}
+    keys = {lei: build_fund(db, series)["pos"][0]["k"] for series, lei in funds}
+    assert keys == {CVX_LEI: CVX_LEI, STRAY_LEI: STRAY_LEI, None: "N:CHEVRON"}                  # as before the fix
+
+
+def test_a_figi_two_to_one_is_a_majority(db):
+    funds = _cvx(db, majority=2, minority=1)
+    assert {build_fund(db, s)["pos"][0]["k"] for s, _ in funds} == {CVX_LEI}
+
+
+def test_a_position_with_an_lei_whose_figi_has_no_majority_keeps_it(db):
+    add_idmap(db, "US0000000011", figi="BBG0000LONE1", name="Lone Co")
+    add_position(db, "F", name="Lone Co", lei=STRAY_LEI, isin="US0000000011", pct=0.1)
+    assert build_fund(db, "F")["pos"][0]["k"] == STRAY_LEI

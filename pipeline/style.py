@@ -236,8 +236,8 @@ def _series_key(conn, ticker: str) -> str | None:
 def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float], dict[str, str]]:
     """(weights, prices, alternate keys) by issuer key for one fund's common-stock positions.
 
-    The alternate key is the one `rollup` reads the same position under: a position with no LEI of its own takes the
-    LEI that its FIGI is tied to elsewhere in the library (never when two LEIs claim the FIGI).
+    The alternate key is the one `rollup` reads the same position under (`identify.position_key`): a position takes the
+    LEI that most positions holding its FIGI name across the library, when that LEI holds two thirds of them.
     """
     idmap = {r[0]: {"figi": r[1], "ticker": r[2], "name": r[3]}
              for r in conn.execute("SELECT id, figi, ticker, name FROM idmap")}
@@ -257,11 +257,9 @@ def _universe(conn, series_key: str) -> tuple[dict[str, float], dict[str, float]
         except ValueError:
             continue
         weights[key] = weights.get(key, 0.0) + pos["pct"]
-        mapped = figi_lei.get(idrow["figi"]) if idrow and idrow["figi"] and not identify.LEI_RE.match((pos["lei"] or "").strip().upper()) else None
-        if mapped:
-            alt = identify.issuer_key({**pos, "lei": mapped}, idrow)
-            if alt != key:
-                alts[key] = alt
+        alt = identify.position_key(pos, idrow, figi_lei)
+        if alt != key:
+            alts[key] = alt
         v, b = pos["value_usd"], pos["balance"]
         if pos["unit"] == "NS" and b and b > 0 and v and v > 0 and v > prices.get(key, (0.0, 0.0))[0]:
             prices[key] = (v, v / b)

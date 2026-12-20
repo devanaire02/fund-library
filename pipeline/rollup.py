@@ -108,18 +108,10 @@ class _Ctx:
 
     @property
     def figi_lei(self) -> dict[str, str]:
-        """FIGI -> LEI, from every position anywhere that has both, so a fund that omits an LEI still keys like the others."""
+        """FIGI -> the LEI most positions holding it name, when that LEI holds two thirds of them (`identify.figi_leis`),
+        so a fund that omits an LEI, or files a stray one, keys like the others."""
         if self._figi_lei is None:
-            seen: dict[str, set] = {}
-            rows = self.conn.execute(
-                "SELECT m.figi, p.lei FROM positions p JOIN idmap m ON m.id = COALESCE(p.isin, p.cusip) "
-                "WHERE m.figi IS NOT NULL AND p.lei IS NOT NULL").fetchall()   # order does not matter: sets below
-            for figi, lei in rows:
-                lei = lei.strip().upper()
-                if identify.LEI_RE.match(lei):
-                    seen.setdefault(figi, set()).add(lei)
-            # a FIGI that more than one LEI claims is ambiguous: leave it unmapped
-            self._figi_lei = {f: next(iter(l)) for f, l in seen.items() if len(l) == 1}
+            self._figi_lei = identify.figi_leis(self.conn)
         return self._figi_lei
 
     @property
@@ -226,13 +218,8 @@ class _Ctx:
 def _key(ctx: _Ctx, pos: dict) -> str:
     if pos.get("key"):  # the fresh ETF layer already matched this holding to an issuer key
         return pos["key"]
-    lei = (pos["lei"] or "").strip().upper()
-    if not identify.LEI_RE.match(lei):
-        mapped = ctx.figi_lei.get(pos["m_figi"]) if pos["m_figi"] else None
-        if mapped:
-            pos = {**pos, "lei": mapped}
     idrow = {"figi": pos["m_figi"], "ticker": pos["m_ticker"], "name": pos["m_name"]}
-    return identify.issuer_key(pos, idrow)
+    return identify.position_key(pos, idrow, ctx.figi_lei)   # the same key classify.build_securities gives it
 
 
 def _banned(pos: dict) -> set[str]:

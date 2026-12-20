@@ -111,7 +111,11 @@ def _country(value) -> str | None:
 # ---- grouping positions into issuers ---------------------------------------------------------
 
 def _scan(conn) -> dict[str, dict]:
-    """Every held stock issuer, by issuer key, with what its positions say about it."""
+    """Every held stock issuer, by issuer key, with what its positions say about it.
+
+    Keyed exactly as `rollup` keys a position (`identify.position_key`), so a position the rollup reads under its
+    security's majority LEI is counted under that LEI here too, not as a row of its own."""
+    figi_lei = identify.figi_leis(conn)
     rows = conn.execute(
         """SELECT p.lei, p.name, p.title, p.isin, p.cusip, p.country, MIN(p.series_key), MIN(p.n), COUNT(*),
                   m.figi, m.ticker, m.name, m.exch
@@ -125,7 +129,7 @@ def _scan(conn) -> dict[str, dict]:
         idrow = {"figi": figi, "ticker": ticker, "name": id_name} if (figi or ticker or id_name) else None
         pos = {"lei": lei, "name": name, "title": title, "isin": isin, "cusip": cusip, "series_key": series, "n": n}
         try:
-            key = identify.issuer_key(pos, idrow)
+            key = identify.position_key(pos, idrow, figi_lei)
         except ValueError:
             continue
         info = issuers.setdefault(key, {"names": collections.Counter(), "countries": collections.Counter(),

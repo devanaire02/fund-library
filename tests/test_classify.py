@@ -502,3 +502,28 @@ def test_wikidata_refresh_counts_failed_batches(monkeypatch, db):
     monkeypatch.setattr(net, "get_json", lambda url, **k: (_ for _ in ()).throw(net.FetchError(500, url)))
     out = wikidata_refresh(db)
     assert out == 0 and (out.attempted, out.errors) == (1, 1) and out.outage
+
+
+# ---- one company, one key (live fix 4) --------------------------------------------------------
+
+CVX_LEI = "UXIATLMHWOTM2FM48A45"
+STRAY_LEI = "549300STRAYLEI000099"
+
+
+def test_build_securities_keys_a_remapped_position_as_the_rollup_does(monkeypatch, db):
+    from pipeline import rollup
+    for i, (lei, country) in enumerate([(CVX_LEI, "US")] * 5 + [(STRAY_LEI, "GB"), (None, "US")], start=1):
+        isin = f"US1667641{i:02d}5"
+        add_idmap(db, isin, "CVX", "CHEVRON CORP", figi="BBG000K4ND22")
+        add_position(db, series=f"F{i}", name="Chevron Corp", lei=lei, isin=isin, country=country)
+    monkeypatch.setattr(net, "get_json", lambda *a, **k: {})
+    assert build_securities(db) == 1                                      # one row: not one for the stray LEI or the name
+    assert db.execute("SELECT key, ticker, lei FROM securities").fetchall() == [(CVX_LEI, "CVX", CVX_LEI)]
+    db.execute("INSERT INTO funds(series_key, name, report_date) VALUES ('F6', 'Fund 6', '2026-09-30')")
+    ctx = rollup._Ctx(db)
+    stray = next(p for p in ctx.positions("F6"))
+    assert rollup._key(ctx, stray) == CVX_LEI
+    assign(db)                                                            # country: the most common the positions give
+    db.execute("UPDATE securities SET sector = 'energy' WHERE key = ?", (CVX_LEI,))
+    row = rollup.build_fund(db, "F6")["pos"][0]
+    assert (row["k"], row["sec"], row["c"]) == (CVX_LEI, "energy", "US")  # from the row it joined, not its own filing's GB
