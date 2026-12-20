@@ -90,6 +90,7 @@ TABLE = [
     ("DOUBLELINE CORE FIXED INCOME FUND — CLASS I", None, "X", "DoubleLine Core Fixed Income Fund — Class I"),
     ("CLEARBRIDGE LARGE CAP GROWTH FUND — CLASS A", None, "X", "ClearBridge Large Cap Growth Fund — Class A"),
     ("LIBERTYQ GLOBAL EQUITY ETF", None, "X", "LibertyQ Global Equity ETF"),
+    ("TCW METWEST LOW DURATION BOND FUND — CLASS M", None, "MWLDX", "TCW MetWest Low Duration Bond Fund — Class M"),
     ("SDIT GNMA FUND", None, "X", "SDIT GNMA Fund"),
     ("T-REX 2X LONG TSLA DAILY TARGET ETF", None, "X", "T-REX 2X Long TSLA Daily Target ETF"),
     ("REX-OSPREY BTC STAKING ETF", None, "X", "REX-Osprey BTC Staking ETF"),

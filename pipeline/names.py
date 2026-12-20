@@ -43,7 +43,7 @@ MIXED = {
     "LARGECAP": "LargeCap", "ETFMG": "ETFMG", "ALLIANCEBERNSTEIN": "AllianceBernstein",
     "PROFUND": "ProFund", "PROFUNDS": "ProFunds", "DOUBLELINE": "DoubleLine", "CLEARBRIDGE": "ClearBridge", "LIBERTYQ": "LibertyQ",
     "ALPHASIMPLEX": "AlphaSimplex", "MUNIYIELD": "MuniYield", "MUNIHOLDINGS": "MuniHoldings", "MUNICASH": "MuniCash",
-    "FEDFUND": "FedFund", "TEMPCASH": "TempCash",
+    "FEDFUND": "FedFund", "METWEST": "MetWest", "TEMPCASH": "TempCash",
     "ULTRASECTOR": "UltraSector", "ULTRASHORT": "UltraShort", "ULTRABULL": "UltraBull", "ULTRABEAR": "UltraBear",
     "ULTRASMALL": "UltraSmall", "ULTRAMID": "UltraMid", "ULTRANASDAQ": "UltraNasdaq", "ULTRADOW": "UltraDow",
 }
