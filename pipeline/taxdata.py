@@ -14,9 +14,11 @@ TAXMIX_PATH = Path(__file__).resolve().parent.parent / "data" / "taxmix.json"
 MIX_FIELDS = ("qdi", "s199a", "ftc_pct", "ltcg", "stcg", "year", "src", "checked")
 PERIODS = (1, 5, 10)
 MIN_SPAN_DAYS = 300
-WINDOW_DAYS = 365
+PAYOUT_WINDOW_DAYS = 350
+STALE_PAYOUT_DAYS = 380
 FETCH_DAYS = 400
 FRESH_DAYS = 30
+YIELD_METHOD = 2   # how ttm_yield counts (1: 365 days back from the last price); bump it to re-check every stored yield
 
 last_skipped = 0   # taxmix tickers that doc() could not place (not in `tickers`), from the latest doc() call
 
@@ -30,7 +32,11 @@ def _day(row: dict) -> date:
 
 
 def ttm_yield(rows: list[dict]) -> float | None:
-    """Dividends paid in the 365 days up to the last row, divided by the last close.
+    """One year of dividends up to the latest payout, divided by the last close.
+
+    The window is anchored at the latest payout, not the latest price: year-end payout dates move by a few days,
+    so 365 days back from a mid-December price can hold two Decembers. It is shorter than a year so last year's
+    payout stays out. A latest payout more than STALE_PAYOUT_DAYS old means the yield is zero.
 
     Tiingo returns trading days only, so history is judged by calendar span, not row count.
     """
@@ -46,8 +52,11 @@ def ttm_yield(rows: list[dict]) -> float | None:
     close = rows[-1].get("close")
     if not close or close <= 0:
         return None
-    cutoff = last - timedelta(days=WINDOW_DAYS)
-    paid = sum(r.get("divCash") or 0 for r in rows if _day(r) > cutoff)
+    payouts = [(_day(r), r["divCash"]) for r in rows if (r.get("divCash") or 0) > 0]
+    if not payouts or (last - payouts[-1][0]).days > STALE_PAYOUT_DAYS:
+        return 0.0
+    cutoff = payouts[-1][0] - timedelta(days=PAYOUT_WINDOW_DAYS)
+    paid = sum(amount for day, amount in payouts if day > cutoff)
     return paid / close
 
 
@@ -130,6 +139,10 @@ STALE_PRICE_DAYS = 10
 def yields_refresh(conn, api_key: str | None, max_requests: int = 25, today: date | None = None) -> int:
     """Refresh trailing yields for taxmix tickers, least recently checked first, within a request budget.
 
+    A ticker is due when its check is older than FRESH_DAYS or its yield was not counted by YIELD_METHOD. The
+    latter go first, once: after a failed try under the current method they queue by check date like the rest,
+    so they cannot starve the others. The old yield is kept, and published, until a recompute succeeds.
+
     Each counted call is exactly one HTTP request (attempts=1); a 429 ends the run. A failed or unusable
     check updates `checked` only, so a permanently failing ticker cannot starve the others and an earlier
     good yield (and its `asof`) is kept. Returns the number of yields stored.
@@ -140,22 +153,26 @@ def yields_refresh(conn, api_key: str | None, max_requests: int = 25, today: dat
     fresh_after = (today - timedelta(days=FRESH_DAYS)).isoformat()
     stale_before = today - timedelta(days=STALE_PRICE_DAYS)
     cls = _class_of_ticker(conn)
-    checked = {c: a for c, a in conn.execute("SELECT class_id, checked FROM yields")}
+    stored_rows = {c: (a, m) for c, a, m in conn.execute("SELECT class_id, checked, method FROM yields")}
+    since = _method_since(conn, today)
     due, seen = [], set()
     for t in load_taxmix():
         c = cls.get(t)
         if c is None or c in seen:
             continue
         seen.add(c)
-        a = checked.get(c) or ""
-        if a and a >= fresh_after:
+        a, method = stored_rows.get(c, (None, None))
+        a = a or ""
+        outdated = method != YIELD_METHOD
+        if a and a >= fresh_after and not outdated:
             continue
-        due.append((a, t, c))
+        untried = outdated and a < since
+        due.append((not untried, a, t, c))
     due.sort()
     start = (today - timedelta(days=FETCH_DAYS)).isoformat()
     headers = {"Authorization": f"Token {api_key}"}
     stored = requests = 0
-    for _, t, c in due:
+    for _, _, t, c in due:
         if requests >= max_requests:
             break
         requests += 1
@@ -176,11 +193,21 @@ def yields_refresh(conn, api_key: str | None, max_requests: int = 25, today: dat
             _mark_checked(conn, c, t, today)
             continue
         with store.transaction(conn):
-            conn.execute("INSERT OR REPLACE INTO yields(class_id, ticker, ttm_yield, asof, checked) VALUES(?,?,?,?,?)",
-                         (c, t, y, last.isoformat(), today.isoformat()))
+            conn.execute("INSERT OR REPLACE INTO yields(class_id, ticker, ttm_yield, asof, checked, method) "
+                         "VALUES(?,?,?,?,?,?)", (c, t, y, last.isoformat(), today.isoformat(), YIELD_METHOD))
         stored += 1
     log.info("yields: %d requests, %d stored", requests, stored)
     return stored
+
+
+def _method_since(conn, today: date) -> str:
+    """The day YIELD_METHOD first ran on this database (recorded on that run)."""
+    method, _, day = (store.get_meta(conn, "yield_method_since") or "").partition(":")
+    if method != str(YIELD_METHOD):
+        day = today.isoformat()
+        with store.transaction(conn):
+            store.set_meta(conn, "yield_method_since", f"{YIELD_METHOD}:{day}")
+    return day
 
 
 def _mark_checked(conn, class_id: str, ticker: str, today: date) -> None:

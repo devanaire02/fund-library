@@ -159,9 +159,9 @@ def test_yields_round_robin_limit(db, monkeypatch):
 
 def test_yields_skip_recent_and_oldest_first(db, monkeypatch):
     seed_taxmix(db, 4, monkeypatch)
-    db.execute("INSERT INTO yields VALUES('C000','T000',0.01,'2026-12-10','2026-12-10')")   # fresh: skip
-    db.execute("INSERT INTO yields VALUES('C001','T001',0.01,'2026-10-01','2026-10-01')")   # oldest
-    db.execute("INSERT INTO yields VALUES('C002','T002',0.01,'2026-11-01','2026-11-01')")
+    db.execute("INSERT INTO yields VALUES('C000','T000',0.01,'2026-12-10','2026-12-10',2)")   # fresh: skip
+    db.execute("INSERT INTO yields VALUES('C001','T001',0.01,'2026-10-01','2026-10-01',2)")   # oldest
+    db.execute("INSERT INTO yields VALUES('C002','T002',0.01,'2026-11-01','2026-11-01',2)")
     # T003 has no row: first
     seen = []
     monkeypatch.setattr(net, "get_json", lambda url, **k: seen.append(url.split("/daily/")[1].split("/")[0]) or daily_rows(400, 50.0, {}))
@@ -197,7 +197,7 @@ def test_key_never_stored_or_logged(db, monkeypatch, caplog):
     assert "SECRETKEY123" not in caplog.text
     dump = repr(db.execute("SELECT * FROM yields").fetchall())
     assert "SECRETKEY123" not in dump
-    assert set(r[0] for r in db.execute("SELECT name FROM pragma_table_info('yields')")) == {"class_id", "ticker", "ttm_yield", "asof", "checked"}
+    assert set(r[0] for r in db.execute("SELECT name FROM pragma_table_info('yields')")) == {"class_id", "ticker", "ttm_yield", "asof", "checked", "method"}
 
 
 def _cap(monkeypatch, fn):
@@ -239,7 +239,7 @@ def test_failures_do_not_starve_the_rest(db, monkeypatch):
 
 def test_failure_keeps_earlier_yield_and_asof(db, monkeypatch):
     seed_taxmix(db, 1, monkeypatch)
-    db.execute("INSERT INTO yields VALUES('C000','T000',0.02,'2026-09-01','2026-09-01')")
+    db.execute("INSERT INTO yields VALUES('C000','T000',0.02,'2026-09-01','2026-09-01',2)")
 
     def boom(u, k):
         raise net.FetchError(404, u)
@@ -250,7 +250,7 @@ def test_failure_keeps_earlier_yield_and_asof(db, monkeypatch):
 
 def test_stale_last_price_keeps_old_yield(db, monkeypatch):
     seed_taxmix(db, 1, monkeypatch)
-    db.execute("INSERT INTO yields VALUES('C000','T000',0.02,'2026-09-01','2026-09-01')")
+    db.execute("INSERT INTO yields VALUES('C000','T000',0.02,'2026-09-01','2026-09-01',2)")
     _cap(monkeypatch, lambda u, k: daily_rows(400, 50.0, {5: 0.5}, end=TODAY - timedelta(days=11)))
     assert yields_refresh(db, "k", today=TODAY) == 0
     assert db.execute("SELECT ttm_yield, asof, checked FROM yields").fetchone() == (0.02, "2026-09-01", TODAY.isoformat())
@@ -266,8 +266,8 @@ def test_asof_is_last_price_date(db, monkeypatch):
 
 def test_checked_exactly_30_days_is_fresh_31_is_not(db, monkeypatch):
     seed_taxmix(db, 2, monkeypatch)
-    db.execute("INSERT INTO yields VALUES('C000','T000',0.01,'x',?)", ((TODAY - timedelta(days=30)).isoformat(),))
-    db.execute("INSERT INTO yields VALUES('C001','T001',0.01,'x',?)", ((TODAY - timedelta(days=31)).isoformat(),))
+    db.execute("INSERT INTO yields VALUES('C000','T000',0.01,'x',?,2)", ((TODAY - timedelta(days=30)).isoformat(),))
+    db.execute("INSERT INTO yields VALUES('C001','T001',0.01,'x',?,2)", ((TODAY - timedelta(days=31)).isoformat(),))
     seen = _cap(monkeypatch, lambda u, k: daily_rows(400, 50.0, {}))
     yields_refresh(db, "k", today=TODAY)
     assert [u.split("/daily/")[1].split("/")[0] for u, _ in seen] == ["T001"]
@@ -293,12 +293,40 @@ def test_second_run_picks_up_what_first_skipped(db, monkeypatch):
 def test_ttm_boundaries():
     # dividend on the last row's date counts
     assert ttm_yield(daily_rows(400, 100.0, {0: 1.0})) == pytest.approx(0.01)
-    # 365 days back is outside the window, 364 inside
-    assert ttm_yield(daily_rows(400, 100.0, {365: 1.0})) == pytest.approx(0.0)
-    assert ttm_yield(daily_rows(400, 100.0, {364: 1.0})) == pytest.approx(0.01)
+    # the window runs back from the latest payout: 350 days before it is outside, 349 inside
+    assert ttm_yield(daily_rows(400, 100.0, {10: 1.0, 360: 1.0})) == pytest.approx(0.01)
+    assert ttm_yield(daily_rows(400, 100.0, {10: 1.0, 359: 1.0})) == pytest.approx(0.02)
+    # a latest payout 380 days before the last row still counts, 381 is stale
+    assert ttm_yield(daily_rows(400, 100.0, {380: 1.0})) == pytest.approx(0.01)
+    assert ttm_yield(daily_rows(400, 100.0, {381: 1.0})) == 0.0
     # span of 300 days is enough, 299 is not
     assert ttm_yield(daily_rows(300, 100.0, {})) == 0.0
     assert ttm_yield(daily_rows(299, 100.0, {})) is None
+
+
+def dated_rows(close, payouts, end=date(2026, 12, 18), days=400):
+    """trading_rows with dividends given by ISO date."""
+    return trading_rows(days, close, {(end - date.fromisoformat(d)).days: v for d, v in payouts.items()}, end=end)
+
+
+def test_ttm_yield_quarterly_leaves_out_last_december():
+    rows = dated_rows(70.0, {"2025-12-22": 0.60, "2026-03-20": 0.30, "2026-06-19": 0.30,
+                             "2026-09-18": 0.30, "2026-12-16": 0.60})
+    assert ttm_yield(rows) == pytest.approx((0.30 + 0.30 + 0.30 + 0.60) / 70)
+
+
+def test_ttm_yield_monthly_counts_twelve_payouts():
+    payouts = {f"2026-{m:02d}-01": 0.25 for m in range(1, 13)}
+    payouts["2025-12-01"] = 0.25
+    assert ttm_yield(dated_rows(50.0, payouts)) == pytest.approx(12 * 0.25 / 50)
+
+
+def test_ttm_yield_annual_counts_one_december():
+    assert ttm_yield(dated_rows(100.0, {"2025-12-15": 2.0, "2026-12-14": 2.4})) == pytest.approx(0.024)
+
+
+def test_ttm_yield_stale_payout_is_zero():
+    assert ttm_yield(dated_rows(100.0, {"2025-11-01": 2.0}, days=450)) == 0.0
 
 
 def add_fee(conn, class_id, net_er):
@@ -356,3 +384,69 @@ def test_sibling_keeps_its_own_measured_yield(db, monkeypatch):
     add_yield(db, "B", "TB", 0.0200, "2026-12-01")
     out = doc(db)
     assert out["B"]["yld"] == 0.0200 and out["B"]["yld_asof"] == "2026-12-01" and "yfrom" not in out["B"]
+
+
+def add_checked(conn, i, days_ago, method, y=0.01):
+    day = (TODAY - timedelta(days=days_ago)).isoformat()
+    conn.execute("INSERT INTO yields(class_id, ticker, ttm_yield, asof, checked, method) VALUES(?,?,?,?,?,?)",
+                 (f"C{i:03d}", f"T{i:03d}", y, day, day, method))
+
+
+def _asked(seen):
+    return [u.split("/daily/")[1].split("/")[0] for u, _ in seen]
+
+
+@pytest.mark.parametrize("days_ago, method, due", [(1, None, True), (1, 1, True), (1, 2, False), (40, 2, True)])
+def test_due_by_age_or_method(db, monkeypatch, days_ago, method, due):
+    seed_taxmix(db, 1, monkeypatch)
+    add_checked(db, 0, days_ago, method)
+    seen = _cap(monkeypatch, lambda u, k: daily_rows(400, 50.0, {}))
+    yields_refresh(db, "k", today=TODAY)
+    assert _asked(seen) == (["T000"] if due else [])
+
+
+def test_old_method_goes_ahead_of_merely_old(db, monkeypatch):
+    seed_taxmix(db, 4, monkeypatch)
+    add_checked(db, 0, 90, 2)
+    add_checked(db, 1, 1, None)
+    add_checked(db, 2, 40, 2)
+    add_checked(db, 3, 5, None)
+    seen = _cap(monkeypatch, lambda u, k: daily_rows(400, 50.0, {}))
+    yields_refresh(db, "k", today=TODAY)
+    assert _asked(seen) == ["T003", "T001", "T000", "T002"]
+
+
+def test_stored_yield_records_the_method(db, monkeypatch):
+    seed_taxmix(db, 1, monkeypatch)
+    _cap(monkeypatch, lambda u, k: daily_rows(400, 50.0, {5: 0.5}))
+    yields_refresh(db, "k", today=TODAY)
+    assert db.execute("SELECT method FROM yields").fetchone() == (taxdata.YIELD_METHOD,) == (2,)
+
+
+def test_failed_recompute_keeps_the_old_yield_and_stays_due(db, monkeypatch):
+    seed_taxmix(db, 1, monkeypatch)
+    add_checked(db, 0, 5, None, y=0.0457)
+
+    def boom(u, k):
+        raise net.FetchError(404, u)
+    seen = _cap(monkeypatch, boom)
+    yields_refresh(db, "k", today=TODAY)
+    yields_refresh(db, "k", today=TODAY + timedelta(days=1))
+    assert len(seen) == 2
+    assert db.execute("SELECT ttm_yield, method FROM yields").fetchone() == (0.0457, None)
+    assert doc(db)["C000"]["yld"] == 0.0457     # still published until a recompute succeeds
+
+
+def test_failed_recomputes_do_not_starve_the_rest(db, monkeypatch):
+    seed_taxmix(db, 6, monkeypatch)
+    for i in range(3):
+        add_checked(db, i, 5, None)     # these will fail
+        add_checked(db, i + 3, 40, 2)   # merely old
+
+    def fn(u, k):
+        if u.split("/daily/")[1].split("/")[0] < "T003":
+            raise net.FetchError(404, u)
+        return daily_rows(400, 50.0, {5: 0.5})
+    _cap(monkeypatch, fn)
+    assert yields_refresh(db, "k", max_requests=3, today=TODAY) == 0
+    assert yields_refresh(db, "k", max_requests=3, today=TODAY + timedelta(days=1)) == 3

@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS listings(key TEXT, ticker TEXT, country TEXT, n INTEG
 CREATE TABLE IF NOT EXISTS fresh(series_key TEXT PRIMARY KEY, asof TEXT, url TEXT, n INTEGER, payload TEXT, checked TEXT, accepted INTEGER, reason TEXT);
 CREATE TABLE IF NOT EXISTS gleif(lei TEXT PRIMARY KEY, country TEXT, checked TEXT);
 CREATE TABLE IF NOT EXISTS wikidata(key TEXT PRIMARY KEY, sector TEXT, checked TEXT);
-CREATE TABLE IF NOT EXISTS yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT, checked TEXT);
+CREATE TABLE IF NOT EXISTS yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT, checked TEXT,
+  method INTEGER);
 """
 
 FUND_COLS = ("series_key", "name", "lei", "net_assets", "report_date", "filed", "form", "accession", "url", "dur", "ig")
@@ -44,8 +45,10 @@ def connect(path: str = "state/library.db") -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None)
     conn.execute("PRAGMA busy_timeout = 30000")
     conn.executescript(SCHEMA)
-    if not any(r[1] == "checked" for r in conn.execute("PRAGMA table_info(yields)")):
-        conn.execute("ALTER TABLE yields ADD COLUMN checked TEXT")
+    have = {r[1] for r in conn.execute("PRAGMA table_info(yields)")}
+    for column, kind in (("checked", "TEXT"), ("method", "INTEGER")):
+        if column not in have:
+            conn.execute(f"ALTER TABLE yields ADD COLUMN {column} {kind}")
     return conn
 
 
