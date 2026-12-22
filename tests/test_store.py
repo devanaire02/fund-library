@@ -84,6 +84,20 @@ def test_connect_adds_checked_column_to_an_old_yields_table(tmp_path):
     assert "checked" in [r[1] for r in conn.execute("PRAGMA table_info(yields)")]
 
 
+def test_connect_adds_method_column_to_an_old_yields_table(tmp_path):
+    import sqlite3
+    p = str(tmp_path / "old.db")
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE yields(class_id TEXT PRIMARY KEY, ticker TEXT, ttm_yield REAL, asof TEXT, checked TEXT)")
+    c.execute("INSERT INTO yields VALUES('C1','AAA',0.02,'2026-12-18','2026-12-18')")
+    c.commit()
+    c.close()
+    conn = store.connect(p)
+    assert conn.execute("SELECT ttm_yield, method FROM yields").fetchone() == (0.02, None)
+    conn.close()
+    store.connect(p).close()
+
+
 def test_connect_adds_the_listings_table_to_a_database_built_before_it(tmp_path, monkeypatch):
     import sqlite3
     from pipeline import classify, net
