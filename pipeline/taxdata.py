@@ -76,6 +76,24 @@ def _class_of_ticker(conn) -> dict[str, str]:
     return {t: c for t, c in conn.execute("SELECT ticker, class_id FROM tickers WHERE class_id IS NOT NULL")}
 
 
+def _sibling_yields(conn, out: dict, taxmix: dict, series: dict, classes: dict, measured: dict) -> None:
+    """Give the other classes of a fund the yield measured on its taxmix ticker, moved by the expense-ratio difference.
+
+    A class with its own measured yield keeps it. With either net expense ratio unknown, nothing is copied.
+    """
+    er = {c: n for c, n in conn.execute("SELECT class_id, net FROM fees WHERE net IS NOT NULL")}
+    cls = _class_of_ticker(conn)
+    for ticker in taxmix:
+        base, s = cls.get(ticker), series.get(ticker)
+        if base not in measured or base not in er or s not in classes:
+            continue
+        y, asof = measured[base]
+        for cid in classes[s]:
+            if cid in er and "yld" not in out.get(cid, {}):
+                adjusted = max(0.0, round(y + er[base] - er[cid], 6))
+                out.setdefault(cid, {}).update({"yld": adjusted, "yld_asof": asof, "yfrom": base})
+
+
 def doc(conn) -> dict:
     global last_skipped
     out = tcr_rows(conn)
@@ -95,8 +113,11 @@ def doc(conn) -> dict:
         mix = {k: entry[k] for k in MIX_FIELDS if k in entry}
         for cid in classes[s]:
             out.setdefault(cid, {})["mix"] = dict(mix)
-    for cid, y, asof in conn.execute("SELECT class_id, ttm_yield, asof FROM yields WHERE ttm_yield IS NOT NULL"):
+    measured = {c: (y, asof) for c, y, asof in conn.execute(
+        "SELECT class_id, ttm_yield, asof FROM yields WHERE ttm_yield IS NOT NULL")}
+    for cid, (y, asof) in measured.items():
         out.setdefault(cid, {}).update({"yld": y, "yld_asof": asof})
+    _sibling_yields(conn, out, taxmix, series, classes, measured)
     last_skipped = skipped
     if skipped:
         log.warning("tax mix: %d ticker(s) not found in tickers, skipped", skipped)

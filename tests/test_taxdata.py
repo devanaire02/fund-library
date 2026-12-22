@@ -299,3 +299,60 @@ def test_ttm_boundaries():
     # span of 300 days is enough, 299 is not
     assert ttm_yield(daily_rows(300, 100.0, {})) == 0.0
     assert ttm_yield(daily_rows(299, 100.0, {})) is None
+
+
+def add_fee(conn, class_id, net_er):
+    conn.execute("INSERT OR REPLACE INTO fees(class_id, net) VALUES(?,?)", (class_id, net_er))
+
+
+def add_yield(conn, class_id, ticker, y, asof="2026-12-18"):
+    conn.execute("INSERT OR REPLACE INTO yields(class_id, ticker, ttm_yield, asof, checked) VALUES(?,?,?,?,?)",
+                 (class_id, ticker, y, asof, asof))
+
+
+def seed_series(db, monkeypatch, ers, y=0.0110):
+    """One series; class A carries the taxmix ticker and the measured yield. ers: class id -> net expense ratio or None."""
+    for cid, er in ers.items():
+        add_ticker(db, "T" + cid, "S1", cid)
+        add_fee(db, cid, er)
+    monkeypatch.setattr(taxdata, "load_taxmix", lambda: {"TA": {"year": 2025, "src": "https://x", "checked": "2026-12-19"}})
+    add_yield(db, "A", "TA", y)
+
+
+def test_sibling_yield_adjusted_by_expense(db, monkeypatch):
+    seed_series(db, monkeypatch, {"A": 0.0003, "B": 0.0004})
+    out = doc(db)
+    assert out["B"]["yld"] == pytest.approx(0.0109)
+    assert out["B"]["yld_asof"] == "2026-12-18"
+    assert out["B"]["yfrom"] == "A"
+
+
+def test_sibling_yield_never_negative(db, monkeypatch):
+    seed_series(db, monkeypatch, {"A": 0.0003, "B": 0.0200}, y=0.0050)
+    assert doc(db)["B"]["yld"] == 0
+
+
+def test_measured_class_has_no_yfrom(db, monkeypatch):
+    seed_series(db, monkeypatch, {"A": 0.0003, "B": 0.0004})
+    out = doc(db)
+    assert out["A"]["yld"] == 0.0110 and "yfrom" not in out["A"]
+
+
+def test_no_sibling_yield_without_both_expense_ratios(db, monkeypatch):
+    seed_series(db, monkeypatch, {"A": 0.0003, "B": None, "C": 0.0004})
+    db.execute("DELETE FROM fees WHERE class_id = 'C'")
+    out = doc(db)
+    assert "yld" not in out["B"] and "yfrom" not in out["B"]
+    assert "yld" not in out["C"] and "yfrom" not in out["C"]
+    add_fee(db, "A", None)
+    add_fee(db, "C", 0.0004)
+    out = doc(db)
+    assert out["A"]["yld"] == 0.0110      # the measured class keeps its own yield
+    assert "yld" not in out["C"]
+
+
+def test_sibling_keeps_its_own_measured_yield(db, monkeypatch):
+    seed_series(db, monkeypatch, {"A": 0.0003, "B": 0.0004})
+    add_yield(db, "B", "TB", 0.0200, "2026-12-01")
+    out = doc(db)
+    assert out["B"]["yld"] == 0.0200 and out["B"]["yld_asof"] == "2026-12-01" and "yfrom" not in out["B"]
