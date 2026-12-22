@@ -698,6 +698,26 @@
    "src": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/842880.PDF",
    "checked": "2026-12-19",
    "src2": "https://institutional.fidelity.com/app/proxy/content?literatureURL=/9893327.PDF"
+  },
+  "VMFXX": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://advisors.vanguard.com/content/dam/fas/pdfs/ICI_Primary_Layout_2025.pdf",
+   "checked": "2026-12-22"
+  },
+  "BIL": {
+   "qdi": 0.0,
+   "s199a": 0.0,
+   "ftc_pct": 0.0,
+   "ltcg": 0,
+   "stcg": 0,
+   "year": 2025,
+   "src": "https://www.ssga.com/library-content/products/fund-docs/etfs/us/tax-documents/SPDR_ICI_Tax_Summary_Primary.xlsx",
+   "checked": "2026-12-22"
   }
  }
 }
