@@ -293,12 +293,40 @@ def test_second_run_picks_up_what_first_skipped(db, monkeypatch):
 def test_ttm_boundaries():
     # dividend on the last row's date counts
     assert ttm_yield(daily_rows(400, 100.0, {0: 1.0})) == pytest.approx(0.01)
-    # 365 days back is outside the window, 364 inside
-    assert ttm_yield(daily_rows(400, 100.0, {365: 1.0})) == pytest.approx(0.0)
-    assert ttm_yield(daily_rows(400, 100.0, {364: 1.0})) == pytest.approx(0.01)
+    # the window runs back from the latest payout: 350 days before it is outside, 349 inside
+    assert ttm_yield(daily_rows(400, 100.0, {10: 1.0, 360: 1.0})) == pytest.approx(0.01)
+    assert ttm_yield(daily_rows(400, 100.0, {10: 1.0, 359: 1.0})) == pytest.approx(0.02)
+    # a latest payout 380 days before the last row still counts, 381 is stale
+    assert ttm_yield(daily_rows(400, 100.0, {380: 1.0})) == pytest.approx(0.01)
+    assert ttm_yield(daily_rows(400, 100.0, {381: 1.0})) == 0.0
     # span of 300 days is enough, 299 is not
     assert ttm_yield(daily_rows(300, 100.0, {})) == 0.0
     assert ttm_yield(daily_rows(299, 100.0, {})) is None
+
+
+def dated_rows(close, payouts, end=date(2026, 12, 18), days=400):
+    """trading_rows with dividends given by ISO date."""
+    return trading_rows(days, close, {(end - date.fromisoformat(d)).days: v for d, v in payouts.items()}, end=end)
+
+
+def test_ttm_yield_quarterly_leaves_out_last_december():
+    rows = dated_rows(70.0, {"2025-12-22": 0.60, "2026-03-20": 0.30, "2026-06-19": 0.30,
+                             "2026-09-18": 0.30, "2026-12-16": 0.60})
+    assert ttm_yield(rows) == pytest.approx((0.30 + 0.30 + 0.30 + 0.60) / 70)
+
+
+def test_ttm_yield_monthly_counts_twelve_payouts():
+    payouts = {f"2026-{m:02d}-01": 0.25 for m in range(1, 13)}
+    payouts["2025-12-01"] = 0.25
+    assert ttm_yield(dated_rows(50.0, payouts)) == pytest.approx(12 * 0.25 / 50)
+
+
+def test_ttm_yield_annual_counts_one_december():
+    assert ttm_yield(dated_rows(100.0, {"2025-12-15": 2.0, "2026-12-14": 2.4})) == pytest.approx(0.024)
+
+
+def test_ttm_yield_stale_payout_is_zero():
+    assert ttm_yield(dated_rows(100.0, {"2025-11-01": 2.0}, days=450)) == 0.0
 
 
 def add_fee(conn, class_id, net_er):

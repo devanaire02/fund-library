@@ -14,7 +14,8 @@ TAXMIX_PATH = Path(__file__).resolve().parent.parent / "data" / "taxmix.json"
 MIX_FIELDS = ("qdi", "s199a", "ftc_pct", "ltcg", "stcg", "year", "src", "checked")
 PERIODS = (1, 5, 10)
 MIN_SPAN_DAYS = 300
-WINDOW_DAYS = 365
+PAYOUT_WINDOW_DAYS = 350
+STALE_PAYOUT_DAYS = 380
 FETCH_DAYS = 400
 FRESH_DAYS = 30
 
@@ -30,7 +31,11 @@ def _day(row: dict) -> date:
 
 
 def ttm_yield(rows: list[dict]) -> float | None:
-    """Dividends paid in the 365 days up to the last row, divided by the last close.
+    """One year of dividends up to the latest payout, divided by the last close.
+
+    The window is anchored at the latest payout, not the latest price: year-end payout dates move by a few days,
+    so 365 days back from a mid-December price can hold two Decembers. It is shorter than a year so last year's
+    payout stays out. A latest payout more than STALE_PAYOUT_DAYS old means the yield is zero.
 
     Tiingo returns trading days only, so history is judged by calendar span, not row count.
     """
@@ -46,8 +51,11 @@ def ttm_yield(rows: list[dict]) -> float | None:
     close = rows[-1].get("close")
     if not close or close <= 0:
         return None
-    cutoff = last - timedelta(days=WINDOW_DAYS)
-    paid = sum(r.get("divCash") or 0 for r in rows if _day(r) > cutoff)
+    payouts = [(_day(r), r["divCash"]) for r in rows if (r.get("divCash") or 0) > 0]
+    if not payouts or (last - payouts[-1][0]).days > STALE_PAYOUT_DAYS:
+        return 0.0
+    cutoff = payouts[-1][0] - timedelta(days=PAYOUT_WINDOW_DAYS)
+    paid = sum(amount for day, amount in payouts if day > cutoff)
     return paid / close
 
 
