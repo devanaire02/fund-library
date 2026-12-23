@@ -282,6 +282,18 @@ def test_refresh_reads_a_new_holding_companys_history_from_its_predecessor(tmp_p
     assert conn.execute("SELECT style FROM securities WHERE key = ?", (LEIS[0],)).fetchone() == ("B",)
 
 
+def test_a_predecessor_missing_from_the_zip_leaves_only_the_style_out(tmp_path, monkeypatch):
+    def fake(url, dest, **kw):
+        with zipfile.ZipFile(dest, "w") as z:            # one year from the new filer, nothing from the old one
+            z.writestr("CIK0002115436.json", json.dumps(full_facts([4.5], [45], [9], [6], 10)))
+        return dest.stat().st_size
+    monkeypatch.setattr(net, "download", fake)
+    conn = _db(tmp_path)
+    conn.execute("UPDATE securities SET cik = '2115436' WHERE key = ?", (LEIS[0],))
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out["ok"] is True
+    assert conn.execute("SELECT size, style FROM securities WHERE key = ?", (LEIS[0],)).fetchone() == ("L", None)
+
 def test_the_method_change_redoes_this_month():
     assert style.STYLE_KEYS == "3"
 

@@ -518,3 +518,16 @@ def test_a_company_missing_from_vti_or_with_no_cell_fails(tmp_path, capsys):
     make_site(tmp_path, m)
     code, out = run(tmp_path, capsys)
     assert code == 1 and fails(out, "NVDA", "size & style", "missing") and fails(out, "VZ", "size & style", "missing")
+
+
+def test_style_places_are_notes_while_the_style_step_waits(tmp_path, capsys):
+    def m(s):
+        s["manifest"]["sources"]["sec_facts"]["waiting"] = "2026-12"
+        _vti_row(s, "COST").update(ss="LV")
+        _doc(s, "VTI")["pos"] = [p for p in _doc(s, "VTI")["pos"] if p.get("t") != "NVDA"]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    notes = [l for l in out.splitlines() if l.startswith("NOTE") and "size & style" in l and "sec_facts waiting" in l]
+    assert sorted(l.split()[1] for l in notes) == ["COST", "NVDA"], out
+    assert any(l.startswith("OK") and l.split()[1] == "CVX" for l in out.splitlines())     # a right cell still reads OK

@@ -319,22 +319,24 @@ def check_style(rep: Report, site: Site, tickers: dict, waiting: bool) -> None:
         rep.add("NOTE" if waiting else "FAIL", "VTI", exp, f"{share * 100:.1f}%" + (" (sec_facts waiting)" if waiting else ""))
 
 
-def check_style_places(rep: Report, site: Site, tickers: dict) -> None:
-    """Each of STYLE_PLACES is in VTI's h/ file, in one of its cells."""
+def check_style_places(rep: Report, site: Site, tickers: dict, waiting: bool) -> None:
+    """Each of STYLE_PLACES is in VTI's h/ file, in one of its cells. While the style step waits, a miss is a NOTE."""
     try:
         rows = own_positions(_h(site, tickers, "VTI"))
     except FetchError as e:
         rows, why = [], f"missing (h/ file: {e})"
     else:
         why = "missing (not in VTI)"
+    miss, note = ("NOTE", " (sec_facts waiting)") if waiting else ("FAIL", "")
     for t, cells in STYLE_PLACES.items():
         exp = "size & style " + " or ".join(sorted(cells))
         held = [p for p in rows if p.get("t") == t]
         if not held:
-            rep.add("FAIL", t, exp, why)
+            rep.add(miss, t, exp, why + note)
             continue
         got = sorted({p.get("ss") or "missing" for p in held})
-        rep.add("OK" if set(got) <= cells else "FAIL", t, exp, ", ".join(got))
+        ok = set(got) <= cells
+        rep.add("OK" if ok else miss, t, exp, ", ".join(got) + ("" if ok else note))
 
 
 def report_sizes(rep: Report, site: Site) -> None:
@@ -376,7 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         check_same_key(rep, site, tickers, ref, names, other, name)
     check_stocks(rep, site, tickers)
     check_style(rep, site, tickers, waiting)
-    check_style_places(rep, site, tickers)
+    check_style_places(rep, site, tickers, waiting)
     report_sizes(rep, site)
     print(f"\n{len(rep.rows)} rows, {rep.failed} FAIL")
     return 1 if rep.failed else 0

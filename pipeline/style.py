@@ -185,7 +185,8 @@ def _annual_dei_shares(facts: dict) -> float | None:
 def merge_facts(new: dict, old: dict) -> dict:
     """One companyfacts JSON out of a filer's and its predecessor's: the unit rows joined tag by tag.
 
-    The predecessor's rows come first, so where both report a period with the same filing date the new filer's figure wins.
+    The predecessor's rows come first, so where both report a period with the same filing date the new filer's us-gaap annual
+    figure wins. The dei share count is different: there the larger value wins, whichever filer it came from.
     """
     merged: dict[str, dict] = {}
     for ns in ("us-gaap", "dei"):
