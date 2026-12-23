@@ -40,6 +40,16 @@ Inside `x.bond` of an `h/` document:
 A fund document that would carry a CUSIP or ISIN, or a number that is not finite, is dropped rather than published and
 is counted in `manifest.counts.dropped`. The same problem in a global file stops the build.
 
+## Size and style
+
+`sz` (L, M, S) and `ss` (size and style, such as `LG`) are this library's own grid (`pipeline/style.py`), redone once a month. Size is
+where a company sits in its market's cumulative weight (VTI for U.S. companies, VXUS for the rest), largest first: the first 70% is large, the
+next 20% mid, the rest small. Style is worked out for U.S. companies only, from their annual reports: within each size band a company is ranked
+on five value and four growth measures, and the band is split into thirds by number of companies, not by weight: V (value), B (blend) and
+G (growth). A company with too few measures gets no style. Where a company filed under a new holding company,
+`data/cik_predecessors.json` names the earlier filer so its history counts. The build log lists the largest large and mid companies left
+without a style.
+
 ## Fund names
 
 A filing's name is often awkward: all capitals, the brand left out, the class repeating the series, a trademark mark. The pipeline keeps

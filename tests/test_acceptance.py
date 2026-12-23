@@ -40,7 +40,9 @@ def make_site(root: Path, mutate=None) -> Path:
     tickers["VTI"] = {"s": vti_series, "c": "C000007800", "k": "etf", "n": "Fund VTI"}
     docs[vti_series] = {"s": vti_series, "src": "sec_nport", "partial": False, "fof": [], "pos": _pos(30, tag="V"),
                         "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
-    docs[vti_series]["pos"] += [dict(AMZN), dict(GOOGL)]
+    docs[vti_series]["pos"] += [dict(AMZN, ss="LG"), dict(GOOGL)]
+    docs[vti_series]["pos"] += [{"k": f"X:{t}", "n": t, "t": t, "a": "stock", "p": 0.01, "ss": min(places)}
+                                for t, places in acc.STYLE_PLACES.items() if t != "AMZN"]
     for i, (t, want) in enumerate(acc.SPEC.items()):
         series = vti_series if want.get("same_as") else f"S9{i:08d}"
         tickers[t] = {"s": series, "c": f"C9{i:08d}", "k": "etf", "n": f"Fund {t}"}
@@ -482,3 +484,37 @@ def test_stocks_checks_never_print_a_key(tmp_path, capsys):
     make_site(tmp_path)
     _, out = run(tmp_path, capsys)
     assert AAPL_KEY not in out and NVDA_KEY not in out
+
+
+# ---- where well-known companies sit on the size & style grid ------------------------------
+
+def _vti_row(s, ticker):
+    return next(p for p in _doc(s, "VTI")["pos"] if p.get("t") == ticker)
+
+
+def test_spec_checks_style_places():
+    assert acc.STYLE_PLACES["NVDA"] == {"LG"} and acc.STYLE_PLACES["CVX"] == {"LV"}
+    assert acc.STYLE_PLACES["COST"] == {"LB", "LG"} and len(acc.STYLE_PLACES) == 15
+
+
+def test_style_places_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    for t in acc.STYLE_PLACES:
+        assert any(l.startswith("OK") and l.split()[1] == t and "size & style" in l for l in out.splitlines()), t
+
+
+def test_a_company_in_the_wrong_cell_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: _vti_row(s, "COST").update(ss="LV"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "COST", "LB or LG", "LV")
+
+
+def test_a_company_missing_from_vti_or_with_no_cell_fails(tmp_path, capsys):
+    def m(s):
+        _doc(s, "VTI")["pos"] = [p for p in _doc(s, "VTI")["pos"] if p.get("t") != "NVDA"]
+        _vti_row(s, "VZ").pop("ss")
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "NVDA", "size & style", "missing") and fails(out, "VZ", "size & style", "missing")

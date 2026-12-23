@@ -289,3 +289,12 @@ def test_cold_restarts_the_fee_data_sets(monkeypatch, workdir, argv, restart):
     monkeypatch.setattr(fees, "refresh_monthly", lambda conn, **kw: seen.append(kw) or {})
     assert build.main(argv) == 0
     assert seen == [{"restart": restart}]
+
+
+def test_the_build_prints_the_large_and_mid_names_left_without_a_style(monkeypatch, workdir, capsys):
+    monkeypatch.setattr(style, "refresh", lambda *a, **k: {"ok": True, "unstyled": [["XOM", "2115436", 5, 1], [None, None, 0, 0]]})
+    build.main(["--only", "style"])
+    assert "style: unstyled (ticker CIK value/growth factors): XOM 2115436 5/1, ? ? 0/0" in capsys.readouterr().out.splitlines()
+    monkeypatch.setattr(style, "refresh", lambda *a, **k: {"ok": True, "unstyled": []})
+    build.main(["--only", "style"])
+    assert "unstyled" not in capsys.readouterr().out
