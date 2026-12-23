@@ -6,6 +6,7 @@ import pytest
 from pipeline import publish, rollup, taxdata
 from pipeline.publish import file_name, write_site
 from tests.conftest import CLASS_WITHOUT_FEES
+from tests.helpers import load_data
 
 
 def test_file_name():
@@ -20,6 +21,14 @@ def test_site_never_carries_cusip_or_isin(built_db, tmp_path):
         text = f.read_text()
         assert '"cusip"' not in text and '"isin"' not in text
         assert not any(i in text for i in ids), f
+
+
+def test_regions_file_is_published(built_db, tmp_path):
+    write_site(built_db, tmp_path, sources={})
+    got = json.loads((tmp_path / "regions.json").read_text())
+    assert got["US"] == "north_america" and got["KR"] == "asia_developed" and got["IL"] == "africa_middle_east"
+    assert got == load_data("regions.json")["regions"]
+    assert "regions.json" in (tmp_path / "index.html").read_text()
 
 
 def test_unknown_fee_is_absent_not_zero(built_db, tmp_path):

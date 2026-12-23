@@ -4,7 +4,7 @@
     python scripts/acceptance.py --base site           # a local build
     python scripts/acceptance.py --base https://example.org/fund-library/
 
-Reads manifest.json, tickers.json, fees.json and stocks.json, then the h/ file of each ticker below, and prints one row per check:
+Reads manifest.json, tickers.json, fees.json, stocks.json and regions.json, then the h/ file of each ticker below, and prints one row per check:
 OK, FAIL or NOTE, the ticker, what was expected and what was found. Exit status 1 if any row is FAIL.
 An unknown value is never read as zero: a missing fee or count is a FAIL "missing".
 Only tickers and published field names appear here. No keys, no identifiers.
@@ -54,6 +54,10 @@ SAME_KEY = [
 STYLE_PLACES = {"NVDA": {"LG"}, "AVGO": {"LG"}, "LLY": {"LG"}, "PLTR": {"LG"},
                 "CVX": {"LV"}, "VZ": {"LV"}, "PFE": {"LV"}, "BAC": {"LV"},
                 **{t: {"LB", "LG"} for t in ("COST", "V", "MA", "NFLX", "BKNG", "AMZN", "MSFT")}}
+# Reviewed sector corrections that must show: fund -> {ticker in that fund's h/ file: its sector}.
+SECTOR_PLACES = {"VTI": {"BRK/B": "financials", "TMO": "healthcare", "LRCX": "technology", "WMB": "energy", "HUM": "healthcare"},
+                 "VT": {"ASMLF": "technology", "BABAF": "consumer_cyclical"}}
+REGIONS_MIN = 60           # regions.json lists at least this many countries
 # stocks.json: each of these stocks carries, as its company key, the key VOO's h/ file gives the same ticker. The file stays small.
 STOCKS_FUND = "VOO"
 STOCKS_TICKERS = ("AAPL", "NVDA")
@@ -339,6 +343,32 @@ def check_style_places(rep: Report, site: Site, tickers: dict, waiting: bool) ->
         rep.add("OK" if ok else miss, t, exp, ", ".join(got) + ("" if ok else note))
 
 
+def check_sector_places(rep: Report, site: Site, tickers: dict) -> None:
+    """Each of SECTOR_PLACES is in its fund's h/ file, under its sector."""
+    for fund, places in SECTOR_PLACES.items():
+        try:
+            rows = own_positions(_h(site, tickers, fund))
+        except FetchError as e:
+            rows, why = [], f"missing (h/ file: {e})"
+        else:
+            why = f"missing (not in {fund})"
+        for t, want in places.items():
+            held = [p for p in rows if p.get("t") == t]
+            got = sorted({p.get("sec") or "missing" for p in held})
+            rep.add("OK" if got == [want] else "FAIL", t, f"sector {want}", ", ".join(got) if held else why)
+
+
+def check_regions(rep: Report, site: Site) -> None:
+    exp = f"regions.json >= {REGIONS_MIN} countries"
+    try:
+        regions = site.json("regions.json")
+    except FetchError as e:
+        rep.add("FAIL", "regions", exp, str(e))
+        return
+    n = len(regions) if isinstance(regions, dict) else 0
+    rep.add("OK" if n >= REGIONS_MIN else "FAIL", "regions", exp, f"{n} countries")
+
+
 def report_sizes(rep: Report, site: Site) -> None:
     if site.url:
         for path, n in sorted(site.sizes.items()):
@@ -379,6 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     check_stocks(rep, site, tickers)
     check_style(rep, site, tickers, waiting)
     check_style_places(rep, site, tickers, waiting)
+    check_sector_places(rep, site, tickers)
+    check_regions(rep, site)
     report_sizes(rep, site)
     print(f"\n{len(rep.rows)} rows, {rep.failed} FAIL")
     return 1 if rep.failed else 0

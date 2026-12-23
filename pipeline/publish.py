@@ -1,4 +1,4 @@
-"""Turn the state database into the static site (schema 1): manifest, tickers, fees, tax, stocks, one h/ file per fund.
+"""Turn the state database into the static site (schema 1): manifest, tickers, fees, tax, stocks, regions, one h/ file per fund.
 
 Nothing leaves here that carries a CUSIP or ISIN: every document is checked, and a fund document that fails is
 dropped (and counted) rather than published. A failure in a global file stops the run.
@@ -109,7 +109,7 @@ def _index(built: str) -> str:
     text = ("The A.A.I. fund library: fund holdings, costs and tax inputs for client-education tools, rebuilt each day from "
             "SEC filings (N-PORT holdings, prospectus fee and return data, company facts), with identifier mapping from "
             "OpenFIGI, headquarters country from GLEIF and Wikidata, and trailing yields calculated from Tiingo prices. "
-            f"Built {built}. {ATTRIBUTION}. The files are manifest.json, tickers.json, fees.json, tax.json, stocks.json and h/.")
+            f"Built {built}. {ATTRIBUTION}. The files are manifest.json, tickers.json, fees.json, tax.json, stocks.json, regions.json and h/.")
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>A.A.I. fund library</title></head>'
             f"<body><p>{html.escape(text)}</p></body></html>\n")
 
@@ -127,7 +127,7 @@ def write_site(conn, out: Path, sources: dict, today: date | None = None) -> dic
     today = today or now.date()
     banned = Banned(conn)
     docs = {"tickers": _tickers(conn), "fees": _fees(conn), "tax": taxdata.doc(conn),
-            "stocks": _stocks(conn, banned)}
+            "stocks": _stocks(conn, banned), "regions": classify.regions()}
     for name, doc in docs.items():
         try:
             check(doc, banned)
