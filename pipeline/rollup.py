@@ -137,6 +137,7 @@ class _Ctx:
         self._leaf: OrderedDict[str, list[tuple[float, dict]]] = OrderedDict()
         self._leaf_rows = 0
         self._bond: dict[str, float] = {}
+        self.kept_sec: set[str] = set()     # series whose fresh file was set aside: too many lines match no company
 
     @property
     def funds(self) -> dict[str, dict]:
@@ -469,7 +470,8 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
     """The `h/` document for one fund series.
 
     When the series has an accepted TickerInside file (and `use_fresh`), its direct positions come from
-    that file and the SEC version's date, source and link move to `alt`. `use_fresh=False` builds the SEC version.
+    that file and the SEC version's date, source and link move to `alt`. A series with SEC positions keeps them when
+    too much of the file matches no company (`fresh.matched_enough`). `use_fresh=False` builds the SEC version.
     """
     ctx = _ctx or _Ctx(conn)
     fund = ctx.funds.get(series_key)
@@ -478,12 +480,18 @@ def build_fund(conn, series_key: str, _ctx: _Ctx | None = None, use_fresh: bool 
         from pipeline import fresh as fresh_layer  # not at the top: fresh imports this module
         if not fresh_layer.usable(fresh["ti"], fund, today or date.today()):
             fresh = None  # a stale file, or one no newer than the SEC filing, never overrides it
+    lines = []
+    if fresh:
+        lines = fresh_layer.to_positions(fresh["ti"], conn, ctx)
+        if fund is not None and ctx.has_positions(series_key) and not fresh_layer.matched_enough(lines):
+            ctx.kept_sec.add(series_key)
+            fresh = None
     if fund is None and fresh is None:
         raise KeyError(series_key)
     rows: list[dict] = []
     fof: dict[str, float] = {}
     if fresh:
-        for p in fresh_layer.to_positions(fresh["ti"], conn, ctx):
+        for p in lines:
             p["series_key"] = p["series_key"] or series_key       # a rewritten key reads U:{this fund}:{n}
             rows.append(_row(ctx, p, p["pct"], None))
     else:
@@ -562,3 +570,5 @@ def all_funds(conn, today: date | None = None, banned: idcheck.Banned | None = N
             log.exception("rollup failed for %s; skipped", key)
             continue
         yield key, doc
+    from pipeline import fresh  # not at the top: fresh imports this module
+    fresh.log_kept_sec(len(ctx.kept_sec))

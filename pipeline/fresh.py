@@ -29,6 +29,7 @@ MAX_AGE_DAYS = 10     # holdings_as_of may be this many days before today ...
 MAX_AHEAD_DAYS = 5    # ... or this many after it (issuers date a file with the next business day)
 SUM_RANGE = (0.90, 1.10)
 COUNT_RANGE = (0.5, 2.0)
+MAX_UNMATCHED = 0.05  # of the file's stock weight: a line matching no company has no sector, size or key to overlap on
 LONG_SKIP = 1.10      # rule 4 is skipped when the SEC version's long total is above this
 LEVERAGED = re.compile(r"\b(2X|3X|INVERSE|ULTRA(?![- ]?SHORT))", re.I)
 KEEP = ("ticker", "name", "page_url", "cite_as", "license", "identifiers", "source_layer", "as_of", "holdings_as_of",
@@ -104,6 +105,13 @@ def usable(ti: dict, fund: dict | None, today: date) -> bool:
     return -MAX_AHEAD_DAYS <= (today - asof).days <= MAX_AGE_DAYS
 
 
+def matched_enough(positions: list[dict]) -> bool:
+    """Build-time guard for a fund with an SEC filing: may `to_positions`' lines stand in for it? At most MAX_UNMATCHED
+    of their positive weight may be in lines that match no company."""
+    held = [p for p in positions if p["pct"] > 0]
+    return sum(p["pct"] for p in held if p["unmatched"]) <= MAX_UNMATCHED * sum(p["pct"] for p in held) + 1e-12
+
+
 def _norm(ticker: str | None) -> str:
     return rollup.norm_ticker(ticker)
 
@@ -163,7 +171,7 @@ def to_positions(ti: dict, conn, _ctx=None) -> list[dict]:
         out.append({"series_key": series, "n": n, "name": None, "title": None, "lei": None, "cusip": None, "isin": None,
                     "ticker": key.upper(), "pct": w / 100, "asset_cat": "EP" if pfd else "EC", "issuer_cat": "CORP",
                     "country": country, "deriv_cat": None, "m_figi": None, "m_ticker": None, "m_name": None,
-                    "key": sec_key or f"T:{key}"})
+                    "key": sec_key or f"T:{key}", "unmatched": sec_key is None})
     return out
 
 
@@ -193,6 +201,11 @@ def log_unmatched(conn, _ctx=None) -> None:
     missed, lines, missed_w, weight = unmatched(conn, _ctx)
     share = f"{missed_w / weight:.1%} of weight" if weight > 0 else "weight unknown"
     log.info("fresh: %s of %s lines unmatched (%s)", f"{missed:,}", f"{lines:,}", share)
+
+
+def log_kept_sec(etfs: int) -> None:
+    log.info("fresh: %s ETFs kept their SEC filing (more than %s of the fresh file's stock weight matched no company)",
+             f"{etfs:,}", f"{MAX_UNMATCHED:.0%}")
 
 
 def _trim(ti: dict) -> dict:

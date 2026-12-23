@@ -11,6 +11,8 @@ Published at `https://devanaire02.github.io/fund-library/`.
 SEC EDGAR (N-PORT holdings, prospectus fee and return data, company facts, ticker files), TickerInside for fresher ETF
 holdings (credit: "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0"), OpenFIGI for identifier mapping,
 GLEIF and Wikidata for country and industry, Tiingo for trailing yields (prices are used to calculate, never published).
+A TickerInside file replaces an ETF's SEC filing only when at most 5% of its stock weight is in lines that match no company
+(with no SEC filing it is used as it is), so `sources.tickerinside.accepted` in the manifest can count files that are not used.
 
 ## Published files (schema 1)
 

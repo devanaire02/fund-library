@@ -228,7 +228,12 @@ def arty_db(db, with_sec=True):
     if with_sec:
         add_fund(db, "S_ARTY", name="iShares Future AI & Tech ETF")
         add_sec_position(db, "S_ARTY", 1, "Old Co", 0.9)
-    accept_fresh(db, "S_ARTY", load("tickerinside_arty.json"))
+    file = load("tickerinside_arty.json")
+    for line in file["holdings"]:                        # the file's other companies, so that its lines can be matched
+        code, _, market = line.partition(".")
+        if line not in ("AVGO", "2330.TW"):
+            add_security(db, f"N:{line}", code, country=market or "US")
+    accept_fresh(db, "S_ARTY", file)
 
 
 def test_build_fund_prefers_fresh_and_keeps_alt(db):
@@ -594,3 +599,55 @@ def test_refresh_logs_the_lines_left_unmatched(db, monkeypatch, caplog):
     caplog.set_level("INFO", logger="pipeline.fresh")
     refresh(db, today=TODAY)
     assert "fresh: 2 of 4 lines unmatched (20.0% of weight)" in caplog.text
+
+
+# ---- a fresher file replaces the SEC filing only when its companies can be matched ----
+
+def split_db(db, holdings, with_positions=True):
+    """A fund with an SEC filing, AAPL the one company known, and an accepted file of `holdings` (percent)."""
+    add_fund(db, "S_TST")
+    if with_positions:
+        add_sec_position(db, "S_TST", 1, "Old Co", 0.9)
+    add_security(db, "N:APPLE", "AAPL", lei=AAPL_LEI, sector="technology", name="Apple Inc")
+    accept_fresh(db, "S_TST", {**ti(), "holdings": holdings})
+
+
+@pytest.mark.parametrize("holdings", [{"AAPL": 96.0, "ZZZZ": 4.0},
+                                      {"AAPL": 95.0, "ZZZZ": 5.0},                            # "at most 5%"
+                                      {"AAPL": 96.0, "ZZZZ": 4.0, "YYYY": -30.0}])            # positive weights only
+def test_a_fresh_file_with_few_unmatched_lines_is_used(db, holdings):
+    split_db(db, holdings)
+    assert build_fund(db, "S_TST", today=TODAY)["src"] == "tickerinside"
+
+
+@pytest.mark.parametrize("holdings", [{"AAPL": 94.0, "ZZZZ": 6.0}, {"AAPL": 94.0, "ZZZZ.PFD": 6.0},
+                                      {"AAPL": 47.0, "9999.TW": 3.0}])                        # a share of the stock weight
+def test_a_fresh_file_with_too_many_unmatched_lines_leaves_the_sec_version(db, holdings):
+    split_db(db, holdings)
+    doc = build_fund(db, "S_TST", today=TODAY)
+    assert doc == build_fund(db, "S_TST", use_fresh=False)
+    assert (doc["src"], doc["asof"], doc["url"], doc["alt"]) == ("sec_nport", "2026-09-30", "https://sec/S_TST", None)
+
+
+@pytest.mark.parametrize("with_fund", [False, True])
+def test_without_sec_positions_the_fresh_file_is_used_whatever_it_matches(db, with_fund):
+    if with_fund:
+        split_db(db, {"AAPL": 40.0, "ZZZZ": 60.0}, with_positions=False)
+    else:
+        accept_fresh(db, "S_TST", {**ti(), "holdings": {"ZZZZ": 60.0, "YYYY": 40.0}})
+    assert build_fund(db, "S_TST", today=TODAY)["src"] == "tickerinside"
+
+
+def test_a_company_keyed_by_its_ticker_counts_as_matched(db):
+    split_db(db, {"AAPL": 50.0, "ONLY": 50.0})
+    add_security(db, "T:ONLY", "ONLY")
+    assert build_fund(db, "S_TST", today=TODAY)["src"] == "tickerinside"
+
+
+@pytest.mark.parametrize("weight, kept", [(6.0, 1), (4.0, 0)])
+def test_the_build_logs_how_many_etfs_kept_their_sec_filing(db, caplog, weight, kept):
+    split_db(db, {"AAPL": 100 - weight, "ZZZZ": weight})
+    caplog.set_level("INFO", logger="pipeline.fresh")
+    assert [s for s, _ in all_funds(db, TODAY)] == ["S_TST"]
+    lines = [r.getMessage() for r in caplog.records if "kept their SEC filing" in r.getMessage()]
+    assert lines == [f"fresh: {kept} ETFs kept their SEC filing (more than 5% of the fresh file's stock weight matched no company)"]
