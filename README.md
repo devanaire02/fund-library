@@ -13,6 +13,7 @@ holdings (credit: "Some ETF holdings: TickerInside (tickerinside.com), CC BY 4.0
 GLEIF and Wikidata for country and industry, Tiingo for trailing yields (prices are used to calculate, never published).
 A TickerInside file replaces an ETF's SEC filing only when at most 5% of its stock weight is in lines that match no company
 (with no SEC filing it is used as it is), so `sources.tickerinside.accepted` in the manifest can count files that are not used.
+Puerto Rico, the U.S. Virgin Islands, Guam, American Samoa and the Northern Mariana Islands are published as `US`.
 
 ## Published files (schema 1)
 

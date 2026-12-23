@@ -98,7 +98,8 @@ def _stocks(conn, banned: idcheck.Banned) -> dict:
         if key is None or banned.flags(key):
             continue
         name, sector, country, size, style = sec.get(key) or (None,) * 5
-        row = {"k": key, "n": banned.scrub((name or "").strip() or None), "c": (country or "").strip().upper() or None,
+        row = {"k": key, "n": banned.scrub((name or "").strip() or None),
+               "c": classify.home_country((country or "").strip().upper() or None),
                "sec": sector if sector in classify.SECTORS else None, "sz": size or None,
                "ss": (size + style) if size and style else None}
         out[t] = {a: b for a, b in row.items() if b is not None}

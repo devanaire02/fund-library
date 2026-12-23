@@ -614,3 +614,34 @@ def test_a_bad_country_in_the_exchanges_file_is_refused():
     data["exchanges"]["JT"] = "Japan"
     with pytest.raises(ValueError):
         classify._check("exchanges.json", data)
+
+
+# ---- U.S. territories are the United States ----------------------------------------------------
+
+TERRITORIES = ("PR", "VI", "GU", "AS", "MP")
+
+
+def test_a_pr_company_from_gleif_is_us_even_when_stored_earlier(db):
+    add_security(db, key=MDT_LEI, lei=MDT_LEI)
+    set_gleif_country(db, MDT_LEI, "PR")                      # as an earlier run stored it
+    assign(db)
+    assert (country_of(db, MDT_LEI), region_of(db, MDT_LEI)) == ("US", "north_america")
+
+
+def test_territories_from_a_filings_country_are_us_and_count_with_it(db):
+    add_security(db, key=MDT_LEI, lei=MDT_LEI)
+    for c in ("PR", "VI", "US", "CA", "CA"):                  # three U.S. positions against two Canadian ones
+        add_position(db, lei=MDT_LEI, country=c)
+    assign(db)
+    assert (country_of(db, MDT_LEI), region_of(db, MDT_LEI)) == ("US", "north_america")
+
+
+def test_territories_are_not_listed_and_never_read_as_canada():
+    assert not set(TERRITORIES) & set(classify.regions())
+    assert {classify.home_country(c) for c in TERRITORIES} == {"US"}
+    assert [classify.home_country(c) for c in ("US", "CA", "GL", None)] == ["US", "CA", "GL", None]
+    assert [region_for(c) for c in TERRITORIES] == ["north_america"] * 5
+
+
+def test_greenland_is_in_developed_europe():
+    assert region_for("GL") == "europe_developed"

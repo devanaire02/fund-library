@@ -338,3 +338,9 @@ def test_a_closed_end_fund_publishes_its_holdings_under_its_filer_key(built_db, 
     doc = json.loads((tmp_path / "site" / publish.file_name("C:1510599")).read_text())
     assert publish.file_name("C:1510599") == "h/C_1510599.json" and doc["pos"]
     assert "PDI" not in json.loads((tmp_path / "site/fees.json").read_text()) and "X:PDI" not in json.loads((tmp_path / "site/fees.json").read_text())
+
+
+def test_stocks_publishes_a_us_territory_as_us(built_db, tmp_path):
+    _company(built_db, "N:POPULAR", "Popular Inc", [("BPOP", "US", 9)], country="PR")
+    write_site(built_db, tmp_path, sources={})
+    assert _stocks(tmp_path)["BPOP"]["c"] == "US"

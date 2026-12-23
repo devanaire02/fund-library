@@ -1,5 +1,5 @@
 {
- "_about": "ISO 3166 two-letter country code to A.A.I. region. The developed/emerging split follows the major index providers: Hong Kong, Korea, Singapore and Taiwan are developed Asia; China, India and the rest of Asia are emerging; Poland, Turkey and the rest of eastern Europe are emerging Europe; Greece sits with developed Europe. Israel sits with the Middle East, with Africa. Bermuda, the Cayman Islands, the British Virgin Islands and the Channel Islands and Isle of Man are left out on purpose: a company registered there says nothing about where it operates, so it stays not_classified until its headquarters country is known. A country in no list is not_classified.",
+ "_about": "ISO 3166 two-letter country code to A.A.I. region. The developed/emerging split follows the major index providers: Hong Kong, Korea, Singapore and Taiwan are developed Asia; China, India and the rest of Asia are emerging; Poland, Turkey and the rest of eastern Europe are emerging Europe; Greece sits with developed Europe. Israel sits with the Middle East, with Africa. Greenland sits with developed Europe. Puerto Rico and the other U.S. territories are published as US, so they are not listed. Bermuda, the Cayman Islands, the British Virgin Islands and the Channel Islands and Isle of Man are left out on purpose: a company registered there says nothing about where it operates, so it stays not_classified until its headquarters country is known. A country in no list is not_classified.",
  "regions": {
   "AD": "europe_developed",
   "AE": "africa_middle_east",
@@ -52,7 +52,7 @@
   "GB": "united_kingdom",
   "GE": "europe_emerging",
   "GH": "africa_middle_east",
-  "GL": "north_america",
+  "GL": "europe_developed",
   "GR": "europe_developed",
   "GT": "latin_america",
   "GY": "latin_america",
@@ -115,7 +115,6 @@
   "PH": "asia_emerging",
   "PK": "asia_emerging",
   "PL": "europe_emerging",
-  "PR": "north_america",
   "PS": "africa_middle_east",
   "PT": "europe_developed",
   "PY": "latin_america",

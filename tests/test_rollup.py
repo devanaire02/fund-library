@@ -687,3 +687,13 @@ def test_a_position_with_an_lei_whose_figi_has_no_majority_keeps_it(db):
     add_idmap(db, "US0000000011", figi="BBG0000LONE1", name="Lone Co")
     add_position(db, "F", name="Lone Co", lei=STRAY_LEI, isin="US0000000011", pct=0.1)
     assert build_fund(db, "F")["pos"][0]["k"] == STRAY_LEI
+
+
+def test_a_us_territory_reads_as_us_in_a_funds_positions_and_split(db):
+    add_position(db, "F", name="Popular Inc", pct=0.6, country="PR")              # its securities row still says PR
+    add_position(db, "F", name="Guam Bank", pct=0.4)
+    db.execute("UPDATE positions SET country = 'GU' WHERE name = 'Guam Bank'")    # no securities row: the filing's country
+    doc = build_fund(db, "F")
+    assert [p["c"] for p in doc["pos"]] == ["US", "US"]
+    assert doc["x"]["alloc"]["long"]["us_stock"] == pytest.approx(1.0) and doc["x"]["alloc"]["long"]["intl_stock"] == 0
+    assert doc["x"]["region"]["north_america"] == pytest.approx(1.0) and doc["x"]["region"]["not_classified"] == 0

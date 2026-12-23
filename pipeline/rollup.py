@@ -321,7 +321,7 @@ def _row(ctx: _Ctx, pos: dict, weight: float, via: str | None) -> dict:
     banned = _banned(pos)
     if _has(k, banned) or (k.startswith("U:") and k == f"U:{pos['isin'] or pos['cusip']}") or ctx.banned.flags(k):
         k = f"U:{pos['series_key']}:{pos['n']}"
-    c = sec.get("country") or pos["country"] or None
+    c = classify.home_country(sec.get("country") or pos["country"] or None)
     t = sec.get("ticker") or pos["m_ticker"] or pos["ticker"] or None
     sector = sec.get("sector")
     row = {"k": k, "a": a, "w": weight, "via": via, "c": c,

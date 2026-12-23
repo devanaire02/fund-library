@@ -33,6 +33,7 @@ DATA = Path(__file__).resolve().parent.parent / "data"
 SECTORS = ("technology", "communication", "healthcare", "financials", "real_estate", "energy", "utilities",
            "consumer_defensive", "consumer_cyclical", "industrials", "materials")
 NOT_CLASSIFIED = "not_classified"
+US_TERRITORIES = ("PR", "VI", "GU", "AS", "MP")     # published as US everywhere
 
 COMPANY_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
@@ -96,9 +97,14 @@ def listing_country(exch: str | None) -> str | None:
     return _data("exchanges.json")["exchanges"].get((exch or "").strip().upper())
 
 
+def home_country(country: str | None) -> str | None:
+    """The country as published: a U.S. territory is the United States, anything else is left as it is."""
+    return "US" if (country or "").strip().upper() in US_TERRITORIES else country
+
+
 def region_for(country: str | None) -> str:
     """A.A.I. region for an ISO two-letter country; `not_classified` when unknown."""
-    return _data("regions.json")["regions"].get((country or "").strip().upper(), NOT_CLASSIFIED)
+    return _data("regions.json")["regions"].get((home_country(country) or "").strip().upper(), NOT_CLASSIFIED)
 
 
 def regions() -> dict:
@@ -119,7 +125,7 @@ def _is_us_listing(issuers: dict, key: str) -> bool:
 
 def _country(value) -> str | None:
     text = (value or "").strip().upper()
-    return text if len(text) == 2 and text.isalpha() else None
+    return home_country(text) if len(text) == 2 and text.isalpha() else None
 
 
 # ---- grouping positions into issuers ---------------------------------------------------------
@@ -358,7 +364,7 @@ def assign(conn) -> None:
     updates = []
     for key, ticker, lei, sic in conn.execute("SELECT key, ticker, lei, sic FROM securities").fetchall():
         sector = _fix_for(key, ticker, _is_us_listing(issuers, key)) or sector_for_sic(sic) or wikidata.get(key)
-        country = gleif.get(lei) if lei else None
+        country = _country(gleif.get(lei)) if lei else None      # an answer stored by an earlier run may be a territory
         country = country or _top(issuers.get(key, {}).get("countries", collections.Counter()))
         updates.append((sector, country, region_for(country), key))
     with store.transaction(conn):
