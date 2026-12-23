@@ -24,6 +24,7 @@ is unknown is absent or `null`, never `0`. No file carries a CUSIP or ISIN, not 
 | `fees.json` | class id to `{g gross, n net, wv waiver, we waiver end, b1 12b-1, af acquired-fund fees, fl front load, dl deferred load, to turnover, x10 cost on $10,000 in year 1, ib interest on borrowings, d date, url, src}`; a class with no fee data is absent |
 | `tax.json` | class id to `{tcr: {1,5,10}, d, mix, yld, yld_asof, yfrom?}` (tax cost ratios, the tax mix of distributions, trailing yield). The yield is measured on one class of a fund; `yfrom` is that class's id, present only on the other classes, whose `yld` is the measured one plus its net expense ratio less theirs (never below 0). Where either expense ratio is unknown, no yield is copied |
 | `stocks.json` | ticker to `{k company key, n, c country, sec, sz, ss}` for individual US-listed stocks. `k` is the key the same company carries in the `h/` files' positions, so a page can merge a stock a client holds with the same company inside a fund; the share classes of one company (GOOG, GOOGL) share it. Tickers are written as the fund files compare them (`BRK.B`, not `BRK/B`). A fund ticker, a `CODE.XX` line, and a ticker whose holders name no clear company are left out; a field that is unknown is left out of its entry, never written as 0 |
+| `regions.json` | ISO two-letter country code to A.A.I. region (`US` to `north_america`, `KR` to `asia_developed`), so a page can place a company by its `c`; a country that is not listed is not classified |
 | `h/{file}.json` | one per fund series; `file` is the series key with `:` replaced by `_`. Header (`n` the series name as it reads, `nf` as filed, only where they differ), `fof` (underlying funds), `x` (allocation, sector, region, size and style, bond mix), `pos` (positions at least 0.01% of the fund), `other`, `alt` |
 | `index.html` | a one-paragraph description |
 
@@ -39,6 +40,16 @@ Inside `x.bond` of an `h/` document:
 
 A fund document that would carry a CUSIP or ISIN, or a number that is not finite, is dropped rather than published and
 is counted in `manifest.counts.dropped`. The same problem in a global file stops the build.
+
+## Size and style
+
+`sz` (L, M, S) and `ss` (size and style, such as `LG`) are this library's own grid (`pipeline/style.py`), redone once a month. Size is
+where a company sits in its market's cumulative weight (VTI for U.S. companies, VXUS for the rest), largest first: the first 70% is large, the
+next 20% mid, the rest small. Style is worked out for U.S. companies only, from their annual reports: within each size band a company is ranked
+on five value and four growth measures, and the band is split into thirds by number of companies, not by weight: V (value), B (blend) and
+G (growth). A company with too few measures gets no style. Where a company filed under a new holding company,
+`data/cik_predecessors.json` names the earlier filer so its history counts. The build log lists the largest large and mid companies left
+without a style.
 
 ## Fund names
 

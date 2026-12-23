@@ -6,7 +6,7 @@ from datetime import date, timedelta
 import pytest
 
 from pipeline import classify, net, store, style
-from pipeline.style import factor_table, size_bands, styles
+from pipeline.style import factor_table, merge_facts, size_bands, styles
 from tests.helpers import load
 
 
@@ -74,15 +74,31 @@ def test_growth_is_three_year_cagr():
     assert t["g_eps"] == pytest.approx(1.0)       # 8x over 3 years: doubling a year
 
 
-def test_styles_split_into_thirds():
+def test_thirds_are_counted_in_companies_not_weight():
     keys = [f"k{i}" for i in range(9)]
     table = {k: rising_factors(i) for i, k in enumerate(keys)}   # higher i: more growth, less value
-    got = styles(table, {k: "L" for k in keys}, {k: 1 / 9 for k in keys})
-    assert [got[k] for k in keys] == ["V"] * 3 + ["B"] * 3 + ["G"] * 3
+    assert [styles(table, {k: "L" for k in keys})[k] for k in keys] == ["V"] * 3 + ["B"] * 3 + ["G"] * 3
+
+
+def test_an_uneven_band_gives_the_middle_the_odd_one():
+    keys = [f"k{i}" for i in range(4)]
+    table = {k: rising_factors(i) for i, k in enumerate(keys)}
+    assert [styles(table, {k: "L" for k in keys})[k] for k in keys] == ["V", "B", "B", "G"]
+
+
+def test_each_band_is_split_on_its_own_and_a_band_may_be_empty_or_hold_one():
+    table = {"a": rising_factors(0), "b": rising_factors(9), "c": rising_factors(9)}
+    assert styles(table, {"a": "L", "b": "L", "c": "M", "none": "S"}) == {"a": "V", "b": "G", "c": "B"}
+    assert styles({}, {}) == {}
+
+
+def test_equal_scores_are_ordered_by_key():
+    table = {k: rising_factors(3) for k in ("z", "x", "y")}
+    assert styles(table, {k: "L" for k in table}) == {"x": "V", "y": "B", "z": "G"}
 
 
 def test_too_few_factors_no_style():
-    got = styles({"x": {"ep": .05}}, {"x": "L"}, {"x": 1.0})
+    got = styles({"x": {"ep": .05}}, {"x": "L"})
     assert "x" not in got
 
 
@@ -121,6 +137,23 @@ def test_no_shares_means_per_share_factors_none():
     del facts["facts"]["dei"]
     t = factor_table(facts, price=5.0)
     assert t["bp"] is None and t["sp"] is None and t["cfp"] is None and t["ep"] is not None
+
+
+def test_a_new_holding_company_keeps_its_predecessors_history():
+    old, new = facts_with_eps([1.0, 1.0, 1.0, 8.0]), {"facts": {}}
+    assert factor_table(merge_facts(new, old), price=50.0)["g_eps"] == pytest.approx(1.0)
+
+
+def test_merged_facts_join_rows_tag_by_tag_and_the_new_filer_wins_a_tie():
+    old = full_facts([1, 1, 1, 2], [10] * 4, [10] * 4, [10] * 4, 5)
+    new = {"facts": {"us-gaap": {"EarningsPerShareDiluted": {"units": {"USD/shares": [_flow("2026-09-26", 4.0)]}}},
+                     "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [_inst("2026-11-20", 8)]}}}}}
+    before = json.dumps([new, old])
+    t = factor_table(merge_facts(new, old), price=10.0)
+    assert t["ep"] == pytest.approx(0.4)                      # same period, same filing date: the new filer's figure
+    assert t["g_eps"] == pytest.approx(4.0 ** (1 / 3) - 1)    # the first year comes from the predecessor
+    assert t["sp"] == pytest.approx(10 / 8 / 10.0)            # revenue only the predecessor has; the newer share count
+    assert json.dumps([new, old]) == before                   # neither input is changed
 
 
 def test_bad_price_gives_none_not_zero():
@@ -175,6 +208,8 @@ def test_refresh_writes_size_and_style_and_skips_second_call(tmp_path, monkeypat
     assert store.get_meta(conn, "style_month") == "2026-12"
     assert not list((tmp_path / "tmp").glob("*.zip"))
     assert out["us_names"] == 3 and len(calls) == 1
+    assert "unstyled" in out
+    assert out["unstyled"] == [[None, "3", 0, 0]]                       # the M name with no 10-K facts
     again = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 28))
     assert again.get("skipped") and len(calls) == 1
 
@@ -214,6 +249,53 @@ def test_dual_class_share_tie_takes_largest():
     facts = full_facts([1] * 4, [100] * 4, [50] * 4, [20] * 4, 10)
     facts["facts"]["dei"]["EntityCommonStockSharesOutstanding"]["units"]["shares"].append(_inst("2026-10-20", 40))
     assert factor_table(facts, price=5.0)["sp"] == pytest.approx(100 / 40 / 5)
+
+
+def test_unstyled_lists_the_largest_large_and_mid_names_with_their_factor_counts(tmp_path, monkeypatch):
+    monkeypatch.setattr(net, "download", _fake_download([]))
+    conn = _db(tmp_path)
+    conn.execute("DELETE FROM positions WHERE series_key = 'S_US'")
+    for i in range(40):                                  # equal-ish weights, largest first: the first 36 are L or M
+        conn.execute("INSERT INTO positions(series_key,n,name,lei,pct,value_usd,balance,unit,asset_cat) "
+                     "VALUES ('S_US',?,?,?,?,100,10,'NS','EC')", (i, f"N{i}", f"K{i:019d}", 1 - i / 1000))
+        conn.execute("INSERT INTO securities(key, name, ticker, cik) VALUES (?,?,?,'2')", (f"K{i:019d}", f"N{i}", f"T{i}"))
+    conn.execute("UPDATE securities SET cik = '7' WHERE ticker = 'T0'")          # no member in the zip
+    conn.execute("UPDATE securities SET cik = NULL WHERE ticker = 'T1'")
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out["unstyled"] == [["T0", "7", 0, 0], ["T1", None, 0, 0]]            # a styled name is never listed
+    conn.execute("UPDATE securities SET cik = '7' WHERE cik = '2' AND ticker != 'T2'")
+    store.delete_meta(conn, "style_month")
+    got = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 20))
+    assert "waiting" not in got
+    assert [r[0] for r in got["unstyled"][:3]] == ["T0", "T1", "T3"] and len(got["unstyled"]) == 25
+
+
+def test_refresh_reads_a_new_holding_companys_history_from_its_predecessor(tmp_path, monkeypatch):
+    def fake(url, dest, **kw):
+        with zipfile.ZipFile(dest, "w") as z:            # the new filer has no facts of its own yet
+            z.writestr("CIK0000034088.json", json.dumps(full_facts([4, 4, 4, 4.5], [40] * 4, [8] * 4, [5] * 4, 10)))
+        return dest.stat().st_size
+    monkeypatch.setattr(net, "download", fake)
+    conn = _db(tmp_path)
+    conn.execute("UPDATE securities SET cik = '2115436' WHERE key = ?", (LEIS[0],))
+    style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert conn.execute("SELECT style FROM securities WHERE key = ?", (LEIS[0],)).fetchone() == ("B",)
+
+
+def test_a_predecessor_missing_from_the_zip_leaves_only_the_style_out(tmp_path, monkeypatch):
+    def fake(url, dest, **kw):
+        with zipfile.ZipFile(dest, "w") as z:            # one year from the new filer, nothing from the old one
+            z.writestr("CIK0002115436.json", json.dumps(full_facts([4.5], [45], [9], [6], 10)))
+        return dest.stat().st_size
+    monkeypatch.setattr(net, "download", fake)
+    conn = _db(tmp_path)
+    conn.execute("UPDATE securities SET cik = '2115436' WHERE key = ?", (LEIS[0],))
+    out = style.refresh(conn, tmp_dir=tmp_path / "tmp", today=date(2026, 12, 19))
+    assert out["ok"] is True
+    assert conn.execute("SELECT size, style FROM securities WHERE key = ?", (LEIS[0],)).fetchone() == ("L", None)
+
+def test_the_method_change_redoes_this_month():
+    assert style.STYLE_KEYS == "3"
 
 
 # ---- waiting for identifiers (final review) ---------------------------------

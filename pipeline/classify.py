@@ -101,6 +101,11 @@ def region_for(country: str | None) -> str:
     return _data("regions.json")["regions"].get((country or "").strip().upper(), NOT_CLASSIFIED)
 
 
+def regions() -> dict:
+    """ISO two-letter country to A.A.I. region, as published in regions.json."""
+    return _data("regions.json")["regions"]
+
+
 def _fix_for(key: str, ticker: str | None, us_listing: bool = True) -> str | None:
     """A.A.I.'s fix: by issuer key always; by ticker only when the listing is a US one (or not known to be foreign)."""
     fixes = _data("sector_fixes.json")["fixes"]

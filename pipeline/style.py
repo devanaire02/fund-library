@@ -3,7 +3,8 @@
 Size comes from where a stock sits in its market's cumulative weight (largest names
 first). Style compares each stock with the others of its size band on five value
 measures and four growth measures taken from its last annual report (10-K), then
-splits the band into thirds. Nothing here is a third party's rating or score.
+splits the band into thirds by number of companies. Nothing here is a third party's
+rating or score.
 
 Unknown is never zero: a factor with a missing or unusable input is None, and a
 stock without enough factors gets no style.
@@ -19,11 +20,13 @@ from pipeline import identify, net, rollup, store
 
 COMPANYFACTS_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 
+PREDECESSORS_PATH = Path(__file__).resolve().parent.parent / "data" / "cik_predecessors.json"
+
 LARGE_CUT, MID_CUT = 0.70, 0.90
 VALUE_FACTORS = ("ep", "bp", "sp", "cfp", "dp")
 GROWTH_FACTORS = ("g_eps", "g_rev", "g_cf", "g_bv")
 MIN_VALUE, MIN_GROWTH = 3, 2
-THIRD_EPS = 1e-9
+UNSTYLED_SHOWN = 25            # large and mid US names with no style that refresh reports, largest first
 
 FLOW_DAYS = (350, 380)        # an annual flow fact spans about a year
 GROWTH_YEARS = 3
@@ -31,7 +34,7 @@ FY_MATCH_DAYS = 45            # FY-3 is the annual period ending within this of 
 STALE_DAYS = 400              # a series whose newest year trails the others by more than this is ignored
 WARN_AFTER_DAYS = 7          # a style month that has waited longer than this prints a warning
 MIN_CIK_SHARE = 0.90          # the month waits until this share of VTI's long weight has a CIK
-STYLE_KEYS = "2"              # bump whenever how positions are keyed changes, so this month's grid is redone on the new keys
+STYLE_KEYS = "3"              # bump whenever the keying of positions or the method changes, so this month's grid is redone
 
 EPS_TAGS = ("EarningsPerShareDiluted", "EarningsPerShareBasic")
 REVENUE_TAGS = ("Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet")
@@ -179,6 +182,35 @@ def _annual_dei_shares(facts: dict) -> float | None:
     return best[1] if best and best[1] > 0 else None
 
 
+def merge_facts(new: dict, old: dict) -> dict:
+    """One companyfacts JSON out of a filer's and its predecessor's: the unit rows joined tag by tag.
+
+    The predecessor's rows come first, so where both report a period with the same filing date the new filer's us-gaap annual
+    figure wins. The dei share count is different: there the larger value wins, whichever filer it came from.
+    """
+    merged: dict[str, dict] = {}
+    for ns in ("us-gaap", "dei"):
+        tags: dict[str, dict] = {}
+        for facts in (old, new):
+            for tag, node in ((facts.get("facts") or {}).get(ns) or {}).items():
+                units = tags.setdefault(tag, {"units": {}})["units"]
+                for unit, rows in (node.get("units") or {}).items():
+                    units[unit] = units.get(unit, []) + rows
+        merged[ns] = tags
+    return {"facts": merged}
+
+
+def _member(z: zipfile.ZipFile, names: set[str], cik: str) -> dict | None:
+    """One company's facts from the bulk zip, or None where it is absent or unreadable."""
+    member = f"CIK{cik.zfill(10)}.json"
+    if member not in names:
+        return None
+    try:
+        return json.loads(z.read(member))
+    except ValueError:
+        return None
+
+
 # ---- style ------------------------------------------------------------------
 
 def _percentiles(values: dict[str, float]) -> dict[str, float]:
@@ -200,8 +232,8 @@ def _percentiles(values: dict[str, float]) -> dict[str, float]:
     return out
 
 
-def styles(table: dict[str, dict], bands: dict[str, str], weights: dict[str, float]) -> dict[str, str]:
-    """V / B / G per name, by thirds of band weight sorted by (growth percentile - value percentile)."""
+def styles(table: dict[str, dict], bands: dict[str, str]) -> dict[str, str]:
+    """V / B / G per name: thirds, by number of names, of each band sorted by (growth percentile - value percentile)."""
     out: dict[str, str] = {}
     for band in sorted(set(bands.values())):
         members = [k for k, b in bands.items() if b == band and k in table]
@@ -216,14 +248,11 @@ def styles(table: dict[str, dict], bands: dict[str, str], weights: dict[str, flo
             g = [pct.get(k, {})[f] for f in GROWTH_FACTORS if f in pct.get(k, {})]
             if len(v) >= MIN_VALUE and len(g) >= MIN_GROWTH:
                 net_score[k] = sum(g) / len(g) - sum(v) / len(v)
-        # thirds are cut on the weight of the scored names in this band, not the whole band
-        wt = {k: max(weights.get(k) or 0.0, 0.0) for k in net_score}
-        total = sum(wt.values())
-        before = 0.0
-        for k in sorted(net_score, key=lambda k: (net_score[k], k)):
-            share = before / total if total else 0.0
-            out[k] = "V" if share < 1 / 3 - THIRD_EPS else "B" if share < 2 / 3 - THIRD_EPS else "G"
-            before += wt[k]
+        # thirds are counted in scored names, not weight: each name's place is the middle of its own slot
+        n = len(net_score)
+        for i, k in enumerate(sorted(net_score, key=lambda k: (net_score[k], k))):
+            place = (i + 0.5) / n
+            out[k] = "V" if place < 1 / 3 else "B" if place < 2 / 3 else "G"
     return out
 
 
@@ -304,6 +333,7 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
     if covered < MIN_CIK_SHARE:
         return _waiting(conn, today, f"only {covered:.0%} of VTI's weight has a CIK so far (need {MIN_CIK_SHARE:.0%})")
     need = {k: str(cik[k]).zfill(10) for k in us_band if k in cik and k in us_price}
+    predecessors = json.loads(PREDECESSORS_PATH.read_text(encoding="utf-8"))["ciks"]
     table: dict[str, dict] = {}
     if need:
         tmp = Path(tmp_dir) if tmp_dir else Path("state/tmp")
@@ -314,18 +344,17 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
             with zipfile.ZipFile(zpath) as z:
                 names = set(z.namelist())
                 for key, c in need.items():
-                    member = f"CIK{c}.json"
-                    if member not in names:
-                        continue
-                    try:
-                        facts = json.loads(z.read(member))
-                    except ValueError:
-                        continue
-                    table[key] = factor_table(facts, us_price[key])
+                    facts = _member(z, names, c)
+                    earlier = predecessors.get(c.lstrip("0"))
+                    old = _member(z, names, earlier) if earlier else None
+                    if old is not None:
+                        facts = merge_facts(facts or {}, old)
+                    if facts is not None:
+                        table[key] = factor_table(facts, us_price[key])
         finally:
             zpath.unlink(missing_ok=True)
 
-    us_style = styles(table, us_band, us_w)
+    us_style = styles(table, us_band)
     sizes = dict(xus_band)
     sizes.update(us_band)                     # a name in both markets takes its US band
     grid_style = dict(us_style)
@@ -337,5 +366,9 @@ def refresh(conn, *, tmp_dir=None, today: dt.date | None = None) -> dict:
         store.set_meta(conn, "style_month", month)
         store.set_meta(conn, "style_waiting_since", "")
         store.set_meta(conn, "style_warned", "")
+    tickers = dict(conn.execute("SELECT key, ticker FROM securities"))
+    missed = sorted((k for k, b in us_band.items() if b in ("L", "M") and k not in us_style), key=lambda k: (-us_w[k], k))
+    unstyled = [[tickers.get(k), cik.get(k), *(sum(table.get(k, {}).get(f) is not None for f in fs)
+                                              for fs in (VALUE_FACTORS, GROWTH_FACTORS))] for k in missed[:UNSTYLED_SHOWN]]
     return {"ok": True, "us_names": len(us_band), "non_us_names": len(xus_band),
-            "sized": len(placed), "styled": sum(1 for k in placed if k in grid_style)}
+            "sized": len(placed), "styled": sum(1 for k in placed if k in grid_style), "unstyled": unstyled}

@@ -224,6 +224,9 @@ def main(argv: list[str] | None = None) -> int:
             with timed("classify"):
                 step_classify(run)
         out = step("style", style.refresh, conn, today=today)
+        if isinstance(out, dict) and out.get("unstyled"):
+            print("style: unstyled (ticker CIK value/growth factors): "
+                  + ", ".join(f"{t or '?'} {c or '?'} {v}/{g}" for t, c, v, g in out["unstyled"]), flush=True)
         if "style" in wanted:      # a deferred month shows in the manifest; a run that did anything else clears it
             store.set_meta(conn, "style_waiting", str(out["waiting"]) if isinstance(out, dict) and out.get("waiting") else "")
         step("fresh", fresh.refresh, conn, budget_s=1800, today=today)

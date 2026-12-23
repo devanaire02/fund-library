@@ -366,6 +366,22 @@ def test_sector_fixes_file():
     assert "GICS" not in str(data) and "Morningstar" not in str(data)
 
 
+REVIEWED = {
+    "5493000C01ZX7D35SD85": "financials",   # BRK/B
+    "HCHV7422L5HDJZCRFL38": "healthcare",   # TMO
+    "549300I4GMO6D34U1T02": "technology",   # LRCX
+    "D71FAKCBLFS2O0RBPG08": "energy",   # WMB
+    "529900YLDW34GJAO4J06": "healthcare",   # HUM
+    "724500Y6DUVHQD6OXN27": "technology",   # ASMLF
+    "5493001NTNQJDH60PM02": "consumer_cyclical",   # BABAF
+}
+
+
+def test_reviewed_sectors():
+    fixes = classify._data("sector_fixes.json")["fixes"]
+    assert {k: fixes.get(k) for k in REVIEWED} == REVIEWED
+
+
 def test_regions_file():
     data = load_data("regions.json")
     regions = data["regions"]

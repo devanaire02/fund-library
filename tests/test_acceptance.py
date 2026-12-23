@@ -40,7 +40,9 @@ def make_site(root: Path, mutate=None) -> Path:
     tickers["VTI"] = {"s": vti_series, "c": "C000007800", "k": "etf", "n": "Fund VTI"}
     docs[vti_series] = {"s": vti_series, "src": "sec_nport", "partial": False, "fof": [], "pos": _pos(30, tag="V"),
                         "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
-    docs[vti_series]["pos"] += [dict(AMZN), dict(GOOGL)]
+    docs[vti_series]["pos"] += [dict(AMZN, ss="LG"), dict(GOOGL)]
+    docs[vti_series]["pos"] += [{"k": f"X:{t}", "n": t, "t": t, "a": "stock", "p": 0.01, "ss": min(places)}
+                                for t, places in acc.STYLE_PLACES.items() if t != "AMZN"]
     for i, (t, want) in enumerate(acc.SPEC.items()):
         series = vti_series if want.get("same_as") else f"S9{i:08d}"
         tickers[t] = {"s": series, "c": f"C9{i:08d}", "k": "etf", "n": f"Fund {t}"}
@@ -66,7 +68,15 @@ def make_site(root: Path, mutate=None) -> Path:
         "x": {"ss": {"LG": 1.0, "not_classified": 0.0}, "sector": SECTOR}, "alt": None}
     stocks = {"AAPL": {"k": AAPL_KEY, "n": "Apple Inc", "c": "US", "sec": "technology", "sz": "L", "ss": "LG"},
               "NVDA": {"k": NVDA_KEY, "n": "NVIDIA Corp", "c": "US", "sec": "technology"}}
-    state = {"manifest": manifest, "tickers": tickers, "fees": fees, "docs": docs, "stocks": stocks}
+    docs[vti_series]["pos"] += [{"k": f"X:{t}", "n": t, "t": t, "a": "stock", "p": 0.01, "sec": sec}
+                                for t, sec in acc.SECTOR_PLACES["VTI"].items()]
+    vt_series = "S000002891"                   # the sector check reads VT's h/ file for two non-U.S. companies
+    tickers["VT"] = {"s": vt_series, "c": "C000007922", "k": "etf", "n": "Fund VT"}
+    docs[vt_series] = {"s": vt_series, "src": "sec_nport", "partial": False, "fof": [], "pos": [
+        {"k": f"X:{t}", "n": t, "t": t, "a": "stock", "p": 0.01, "sec": sec} for t, sec in acc.SECTOR_PLACES["VT"].items()],
+        "x": {"sector": SECTOR}, "alt": None}
+    regions = {f"{chr(65 + i // 26)}{chr(65 + i % 26)}": "europe_developed" for i in range(60)}
+    state = {"manifest": manifest, "tickers": tickers, "fees": fees, "docs": docs, "stocks": stocks, "regions": regions}
     if mutate:
         mutate(state)
     (root / "h").mkdir(parents=True, exist_ok=True)
@@ -76,6 +86,8 @@ def make_site(root: Path, mutate=None) -> Path:
     (root / "tax.json").write_text("{}")
     if state["stocks"] is not None:
         (root / "stocks.json").write_text(json.dumps(state["stocks"]))
+    if state["regions"] is not None:
+        (root / "regions.json").write_text(json.dumps(state["regions"]))
     for s, d in state["docs"].items():
         (root / "h" / f"{s}.json").write_text(json.dumps(d))
     return root
@@ -482,3 +494,105 @@ def test_stocks_checks_never_print_a_key(tmp_path, capsys):
     make_site(tmp_path)
     _, out = run(tmp_path, capsys)
     assert AAPL_KEY not in out and NVDA_KEY not in out
+
+
+# ---- where well-known companies sit on the size & style grid ------------------------------
+
+def _vti_row(s, ticker):
+    return next(p for p in _doc(s, "VTI")["pos"] if p.get("t") == ticker)
+
+
+def test_spec_checks_style_places():
+    assert acc.STYLE_PLACES["NVDA"] == {"LG"} and acc.STYLE_PLACES["CVX"] == {"LV"}
+    assert acc.STYLE_PLACES["COST"] == {"LB", "LG"} and len(acc.STYLE_PLACES) == 15
+
+
+def test_style_places_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    for t in acc.STYLE_PLACES:
+        assert any(l.startswith("OK") and l.split()[1] == t and "size & style" in l for l in out.splitlines()), t
+
+
+def test_a_company_in_the_wrong_cell_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: _vti_row(s, "COST").update(ss="LV"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "COST", "LB or LG", "LV")
+
+
+def test_a_company_missing_from_vti_or_with_no_cell_fails(tmp_path, capsys):
+    def m(s):
+        _doc(s, "VTI")["pos"] = [p for p in _doc(s, "VTI")["pos"] if p.get("t") != "NVDA"]
+        _vti_row(s, "VZ").pop("ss")
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "NVDA", "size & style", "missing") and fails(out, "VZ", "size & style", "missing")
+
+
+def test_style_places_are_notes_while_the_style_step_waits(tmp_path, capsys):
+    def m(s):
+        s["manifest"]["sources"]["sec_facts"]["waiting"] = "2026-12"
+        _vti_row(s, "COST").update(ss="LV")
+        _doc(s, "VTI")["pos"] = [p for p in _doc(s, "VTI")["pos"] if p.get("t") != "NVDA"]
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    notes = [l for l in out.splitlines() if l.startswith("NOTE") and "size & style" in l and "sec_facts waiting" in l]
+    assert sorted(l.split()[1] for l in notes) == ["COST", "NVDA"], out
+    assert any(l.startswith("OK") and l.split()[1] == "CVX" for l in out.splitlines())     # a right cell still reads OK
+
+
+# ---- reviewed sectors, and the published country-to-region file ---------------------------------
+
+def test_spec_checks_sector_places_and_regions():
+    assert acc.SECTOR_PLACES == {
+        "VTI": {"BRK/B": "financials", "TMO": "healthcare", "LRCX": "technology", "WMB": "energy", "HUM": "healthcare"},
+        "VT": {"ASMLF": "technology", "BABAF": "consumer_cyclical"}}
+    assert acc.REGIONS_MIN == 60
+
+
+def test_sector_places_rows_are_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    for places in acc.SECTOR_PLACES.values():
+        for t, sec in places.items():
+            assert any(l.startswith("OK") and l.split()[1] == t and f"sector {sec}" in l for l in out.splitlines()), t
+
+
+@pytest.mark.parametrize("fund, ticker", [("VTI", "BRK/B"), ("VT", "BABAF")])
+def test_a_wrong_sector_fails(tmp_path, capsys, fund, ticker):
+    def m(s):
+        next(p for p in _doc(s, fund)["pos"] if p.get("t") == ticker)["sec"] = "materials"
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, ticker, "materials")
+
+
+def test_a_sector_check_ticker_or_sector_missing_fails(tmp_path, capsys):
+    def m(s):
+        _doc(s, "VTI")["pos"] = [p for p in _doc(s, "VTI")["pos"] if p.get("t") != "TMO"]
+        next(p for p in _doc(s, "VT")["pos"] if p.get("t") == "ASMLF").pop("sec")
+    make_site(tmp_path, m)
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "TMO", "missing (not in VTI)") and fails(out, "ASMLF", "missing")
+
+
+def test_regions_row_is_ok(tmp_path, capsys):
+    make_site(tmp_path)
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert any(l.startswith("OK") and "regions" in l and "60 countries" in l for l in out.splitlines()), out
+
+
+def test_a_missing_regions_file_fails_cleanly(tmp_path, capsys):
+    make_site(tmp_path, lambda s: s.update(regions=None))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "regions.json")
+
+
+def test_a_short_regions_file_fails(tmp_path, capsys):
+    make_site(tmp_path, lambda s: s["regions"].pop("AA"))
+    code, out = run(tmp_path, capsys)
+    assert code == 1 and fails(out, "regions", "59 countries")
