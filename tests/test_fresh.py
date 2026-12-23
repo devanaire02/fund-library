@@ -621,7 +621,8 @@ def test_a_fresh_file_with_few_unmatched_lines_is_used(db, holdings):
 
 
 @pytest.mark.parametrize("holdings", [{"AAPL": 94.0, "ZZZZ": 6.0}, {"AAPL": 94.0, "ZZZZ.PFD": 6.0},
-                                      {"AAPL": 47.0, "9999.TW": 3.0}])                        # a share of the stock weight
+                                      {"AAPL": 47.0, "9999.TW": 3.0},                         # a share of the stock weight
+                                      {"AAPL": 94.0, "ZZZZ": 6.0, "YYYY": -30.0}])            # a short line offsets nothing
 def test_a_fresh_file_with_too_many_unmatched_lines_leaves_the_sec_version(db, holdings):
     split_db(db, holdings)
     doc = build_fund(db, "S_TST", today=TODAY)
